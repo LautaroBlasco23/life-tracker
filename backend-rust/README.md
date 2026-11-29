@@ -7,8 +7,8 @@ application over SQLx (PostgreSQL) and the MongoDB driver, preserving the Go
 service's middleware order, JWT flow, error envelopes, S3/Secrets Manager
 adapters, Prometheus metrics, migration runner and Lambda entrypoint.
 
-**The Go service remains the default API; Rust is optional** — no run mode,
-compose service or deploy script switches to it by default. The three-run
+**`make dev` runs this Rust API**; the container modes (`dev-container`,
+`dev-full`) and every deploy script still build the Go service. The three-run
 Go-vs-Rust comparison is published in
 [`performance-rust.md`](../docs/performance-rust.md).
 
@@ -84,25 +84,33 @@ docker build -f backend-rust/Dockerfile -t life-tracker-backend-rust .
 
 ### Run the whole app against the Rust API
 
-The nginx `web` container is not usable for this: it always proxies `/api` to
-the Go `api:8080` service. Run the Rust API container and the Next.js dev
-server on the host instead. Prerequisites: `.env` at the repository root (run
-`make setup` once to create it from `.env.example`; the compose services require
-it, never commit it) and frontend dependencies installed once with
-`(cd frontend && npm install)`.
+`make dev` from the repository root is the supported loop: it starts the dev
+databases in compose, runs this API on `:8080` (hot reload with `cargo-watch`
+when installed, otherwise a single `cargo run`) and `next dev` on `:3000`
+pointed at it. Prerequisites: `.env` at the repository root (`make setup` once)
+and frontend dependencies (`(cd frontend && npm install)` once).
 
 ```bash
-make stop
-docker compose --profile rust up -d --build postgres mongodb api-rust
-(cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8081/api npm run dev)
+make dev     # Rust API :8080 + next dev :3000 + postgres + mongodb
+make stop    # stop the stack (all profiles) and any host next dev
+```
+
+- Web app on `http://localhost:3000` (`next dev`) calling
+  `http://localhost:8080/api` cross-origin; local CORS defaults to `*`, and
+  neither backend allows `*` when `ENVIRONMENT=production`.
+- Metrics on `http://localhost:9091/metrics` (`METRICS_PORT`).
+
+The nginx `web` container always proxies `/api` to the Go `api:8080` service, so
+the container lanes (`make dev-container`, `make dev-full`) keep running Go. To
+run Rust as a container alongside the Go stack instead, publish it on `:8081`:
+
+```bash
+docker compose --profile rust up -d --build api-rust postgres mongodb
 ```
 
 - Rust API on `http://localhost:8081` (host `RUST_API_PORT` → container `:8080`).
 - Metrics on `http://localhost:9092/metrics` (host `RUST_METRICS_PORT` →
   container `:9091`).
-- Web app on `http://localhost:3000` (`next dev`), calling the Rust API
-  cross-origin; local CORS defaults to `*` on both backends and neither allows
-  `*` when `ENVIRONMENT=production`.
 - `make stop` tears down the stack (all profiles) and any host `next dev`
   started from this repository.
 
@@ -401,7 +409,7 @@ cargo test --all-targets --locked -- --test-threads=1
 - **CI.** `.github/workflows/backend-rust-ci.yml` runs fmt, clippy, the
   hermetic suite, a release binary build, a Docker image build from the
   repository root, and a serial DB integration job. It is optional and not a
-  required check while Go remains the default.
+  required check.
 
 ### Benchmark
 

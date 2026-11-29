@@ -143,7 +143,7 @@ cd life-tracker
 make dev
 ```
 
-Application runs at `http://localhost:3000` with hot reload (backend air + `next dev`).
+Application runs at `http://localhost:3000` with hot reload (`next dev` + the Rust API on `:8080`, `cargo-watch` when installed).
 
 > **Note:** This starts the fast lane: databases in Docker, backend and frontend on the host with hot reload. Use `make dev-container` for the full container-mode stack (API container + static export + nginx). See [getting-started.md](./getting-started.md) for the other run modes.
 

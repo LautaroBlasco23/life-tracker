@@ -8,8 +8,8 @@ the **same** k6 workloads, the same user pool, the same seeded dataset shape, an
 fresh databases for every run.
 
 Status: the comparison has been run three times on this host; the medians are in
-[Results](#results) below. The Rust backend remains optional — no run mode,
-compose service or deploy script selects it by default.
+[Results](#results) below. It does not affect the defaults: `make dev` runs
+Rust on the host, while the container modes and deploy scripts still build Go.
 
 ## Files
 

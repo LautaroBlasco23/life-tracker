@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/f26960d8-7539-4ff3-ba43-c3cc7da115de
 
 ```bash
 make setup   # copies .env.example → .env
-make dev     # API :8080 (air hot-reload) + web :3000 + postgres + mongodb
+make dev     # Rust API :8080 + web :3000 + postgres + mongodb
 make stop    # stop the stack (required before switching run modes)
 ```
 
@@ -24,9 +24,10 @@ Run `make` (or `make help`) for the main commands and see [`docs/getting-started
 
 | Directory | Project | Stack | Purpose |
 |---|---|---|---|
-| [`backend/`](./docs/backend.md) | Life Tracker API | Go, Gin, GORM, PostgreSQL, MongoDB, JWT | REST API with domain modules: auth, user, activity (habits), finance, note, time, routine, social |
+| [`backend/`](./docs/backend.md) | Life Tracker API | Go, Gin, GORM, PostgreSQL, MongoDB, JWT | REST API with domain modules: auth, user, activity (habits), finance, note, time, routine, social. Runs in the container modes and production |
+| [`backend-rust/`](./backend-rust/README.md) | Life Tracker API (Rust) | Rust, Axum, SQLx, MongoDB, JWT | Functional port of the same API; runs behind `make dev` (the host fast lane) |
 | [`frontend/`](./docs/frontend.md) | Life Tracker Web App | Next.js, TypeScript, shadcn/ui | Web application for tracking activities, finances, time, notes, and profile |
-| [`apps/mobile/`](./docs/mobile.md) | Life Tracker Mobile App | Kotlin (Jetpack Compose) | Native Android app talking to the Go backend API |
+| [`apps/mobile/`](./docs/mobile.md) | Life Tracker Mobile App | Kotlin (Jetpack Compose) | Native Android app talking to the backend API |
 | [`packages/shared/`](./packages/shared/) | Shared packages | TypeScript | Code shared by web + mobile: services, types, lib, i18n |
 | [`docker-compose.yml`](./docs/deployment-modes.md) · [`nginx/`](./nginx/) · [`scripts/`](./scripts/) | Deployment | docker compose, nginx | Single compose file for the whole stack (api + databases + web); profiles for observability and load testing |
 | [`loadtest/`](./docs/loadtest.md) | Load testing | k6 (Docker), Prometheus remote write, Grafana | Stress tests: hundreds of req/s, multi-user scenarios, live dashboards |

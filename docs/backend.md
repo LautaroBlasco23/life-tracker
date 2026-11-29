@@ -4,18 +4,19 @@ Go (Gin) REST API for the Life Tracker platform: authentication, user profiles, 
 
 This doc covers the backend **logic only** — business rules and the HTTP API. For how the app is built, deployed, and run (container stack), see [architecture.md](./architecture.md) and [deployment-modes.md](./deployment-modes.md). For run commands, see [getting-started.md](./getting-started.md). For the data model (what is stored and how it relates), see [data-schemas.md](./data-schemas.md).
 
-## Rust rewrite (optional, implemented)
+## Rust rewrite (backend of the fast lane)
 
-[`backend-rust/`](../backend-rust/) is a complete functional port of this API: all 13 domains and 95 `/api` operations, the shared SQL migrations and the same k6 workloads. A route contract suite compares the merged Rust OpenAPI surface against the Go route registrations in both directions. **The Go service documented below remains the default API** — no run mode, compose service or deploy script switches to Rust by default. The three-run Go-vs-Rust performance comparison is published in [`performance-rust.md`](./performance-rust.md); it does not change the default.
+[`backend-rust/`](../backend-rust/) is a complete functional port of this API: all 13 domains and 95 `/api` operations, the shared SQL migrations and the same k6 workloads. A route contract suite compares the merged Rust OpenAPI surface against the Go route registrations in both directions. **`make dev` runs the Rust API**; the container modes (`dev-container`, `dev-full`) and every deploy script still build the Go service documented below. The three-run Go-vs-Rust performance comparison is published in [`performance-rust.md`](./performance-rust.md).
 
-Optional tooling:
+Rust tooling:
 
 | Command | What it does |
 |---|---|
+| `make dev` | fast lane: Rust API on `:8080` + `next dev` on `:3000` + compose databases |
 | `make backend-rust-check` | `cargo fmt --check` + `cargo clippy --all-targets --locked -- -D warnings` |
 | `make test-backend-rust` | `cargo test --all-targets` (DB tests skip without `TEST_POSTGRES_DSN`/`TEST_MONGO_URI`) |
 | `make backend-rust-build` | `cargo build --release --locked --bins` |
-| `make backend-rust-dev` | run the Rust API on `:8080` against the dev databases (Go `api` must be stopped) |
+| `make backend-rust-dev` | run the Rust API alone on `:8080` against the dev databases (no frontend) |
 | `docker compose --profile rust up -d --build api-rust` | optional Rust API container on `:8081` (metrics `:9092`), sharing the Go stack's databases |
 | `scripts/compare-backend-performance.sh` | Go-vs-Rust benchmark harness (results: [`performance-rust.md`](./performance-rust.md)) |
 

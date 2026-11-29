@@ -7,9 +7,11 @@
 #
 # The run modes (see docker-compose.yml + scripts/ for the details). One mode
 # at a time; stop before switching (ports overlap):
-#   make dev           - fast lane: air hot-reload on the host (:8080) +
-#                        compose postgres + mongodb + `next dev` (:3000).
-#                        No app containers; fastest feedback loop.
+#   make dev           - fast lane: Rust API on the host (:8080; hot reload via
+#                        cargo-watch when installed) + compose postgres +
+#                        mongodb + `next dev` (:3000). No app containers;
+#                        fastest feedback loop. The container modes still run
+#                        the Go API.
 #   make dev-container - container mode: API as a plain container (:8080) +
 #                        postgres + mongodb + frontend on :3000. Prod-built
 #                        image + static export; parity check.
@@ -25,7 +27,10 @@
 # install-tools` into GOPATH/bin, which is often not on PATH — expose it to
 # every recipe shell so `air` etc. resolve without shell config changes.
 GOPATH_BIN := $(shell go env GOPATH 2>/dev/null)/bin
-export PATH := $(GOPATH_BIN):$(PATH)
+# Rust tooling lives in rustup's CARGO_HOME/bin (default ~/.cargo/bin), which a
+# non-interactive recipe shell never sources — expose it the same way.
+CARGO_BIN := $(if $(CARGO_HOME),$(CARGO_HOME),$(HOME)/.cargo)/bin
+export PATH := $(CARGO_BIN):$(GOPATH_BIN):$(PATH)
 
 # The mobile key loop uses bash-only `read -n 1` (single keypress); the rest
 # of the recipes are POSIX-compatible, so this is safe globally.
@@ -77,7 +82,7 @@ help:
 	@printf "  Run from the repo root.\n"
 	@printf "\n"
 	@printf "$(GREEN)  RUN$(RST) — one mode at a time; stop before switching\n"
-	@printf "    make dev            fast lane: air (api :8080) · next dev (web :3000) · compose db\n"
+	@printf "    make dev            fast lane: Rust api :8080 · next dev (web :3000) · compose db\n"
 	@printf "    make dev-container  container mode: API :8080 · postgres · mongo · web :3000\n"
 	@printf "    make s3-emulator    S3 emulator for image uploads (AWS Emulator :9297, loopback)\n"
 	@printf "    make dev-full       container mode + observability: Prometheus :9090 · Grafana :3001\n"
@@ -95,13 +100,13 @@ help:
 	@printf "    make tests          every test command (unit · e2e · coverage)\n"
 	@printf "    make loadtest       k6 full suite — also: loadtest-breakpoint / -soak / -tap\n"
 	@printf "\n"
-	@printf "$(GREEN)  RUST (optional)$(RST) — the Go API remains the default\n"
+	@printf "$(GREEN)  RUST$(RST) — backend of the fast lane; container modes still run Go\n"
 	@printf "    make backend-rust-check   fmt check + clippy -D warnings (aggregate)\n"
 	@printf "    make backend-rust-fmt     cargo fmt --all -- --check\n"
 	@printf "    make backend-rust-clippy  cargo clippy --all-targets -- -D warnings\n"
 	@printf "    make test-backend-rust    cargo test (DB tests need TEST_* env)\n"
 	@printf "    make backend-rust-build   cargo build --release --locked --bins\n"
-	@printf "    make backend-rust-dev     run the Rust API (:8080; stop Go api first)\n"
+	@printf "    make backend-rust-dev     run the Rust API only (:8080, no frontend)\n"
 	@printf "\n"
 	@printf "$(GREEN)  DOCS$(RST)\n"
 	@printf "    make docs           build + open the docs page (docs/index.html, self-contained)\n"
@@ -115,16 +120,16 @@ help:
 components:
 	@printf "\n"
 	@printf "$(GREEN)  🧠 Backend only$(RST)\n"
-	@printf "    make %-18s %s\n" "backend-dev"      "hot-reload Go app with air (starts dev databases)"
+	@printf "    make %-18s %s\n" "backend-dev"      "hot-reload Go app with air (container modes use Go; make dev uses Rust)"
 	@printf "    make %-18s %s\n" "backend-start"    "setup + backend-dev"
 	@printf "    make %-18s %s\n" "setup"            "create .env from .env.example"
 	@printf "    make %-18s %s\n" "code-check"       "gofumpt + golangci-lint (with --fix)"
 	@printf "    make %-18s %s\n" "install-tools"    "gofumpt, golangci-lint, air, gotestsum"
 	@printf "    make %-18s %s\n" "hooks"            "install git hooks (backend/.githooks)"
-	@printf "    make %-18s %s\n" "backend-rust-check" "Rust fmt check + clippy -D warnings (optional)"
-	@printf "    make %-18s %s\n" "test-backend-rust"  "Rust cargo test (optional; Go remains default)"
-	@printf "    make %-18s %s\n" "backend-rust-build" "Rust release build (optional)"
-	@printf "    make %-18s %s\n" "backend-rust-dev"   "run the Rust API (optional; Go remains default)"
+	@printf "    make %-18s %s\n" "backend-rust-check" "Rust fmt check + clippy -D warnings"
+	@printf "    make %-18s %s\n" "test-backend-rust"  "Rust cargo test"
+	@printf "    make %-18s %s\n" "backend-rust-build" "Rust release build"
+	@printf "    make %-18s %s\n" "backend-rust-dev"   "run the Rust API only — what make dev uses"
 	@printf "\n"
 	@printf "$(GREEN)  🖥️  Frontend only$(RST)\n"
 	@printf "    make %-18s %s\n" "fe-run-dev"       "dev container with hot reload on :3000"
@@ -173,21 +178,31 @@ docs:
 
 # --- Run modes ---
 
-# Fast lane: backend hot-reloads with air on the host (config.Load() walks up
-# from backend/ and picks up the root .env, which points at localhost hosts);
-# frontend hot-reloads with `next dev` hitting the API directly on :8080 (the
-# backend's CORS middleware allows it in dev). Databases run in compose via
-# db-up; the API runs its embedded migrations on every (re)start, so no
-# explicit migrate step is needed. Ctrl-C stops air + the frontend; the
+# Fast lane: the Rust API runs on the host and hot-reloads with cargo-watch
+# when it is installed (plain `cargo run` otherwise — re-run after edits). It
+# reads the root .env via the same walk-up discovery as Go, so DB hosts stay
+# localhost; frontend hot-reloads with `next dev` hitting the API directly on
+# :8080 (the API's CORS middleware allows it in dev). Databases run in compose
+# via db-up; the API runs its embedded migrations on every (re)start, so no
+# explicit migrate step is needed. Ctrl-C stops the API + the frontend; the
 # databases stay up (make stop / make db-down to stop them).
-# Air (and other Go tooling) lives in GOPATH/bin via `make install-tools`.
-# Fail fast with the fix instead of starting the frontend and erroring later.
+RUST_RUN = if command -v cargo-watch >/dev/null 2>&1; then \
+		cargo watch -x 'run --bin life-tracker-api'; \
+	else \
+		echo "==> cargo-watch not installed: single run, no hot reload (cargo install cargo-watch to enable)"; \
+		cargo run --bin life-tracker-api; \
+	fi
+# Go tooling lives in GOPATH/bin via `make install-tools`; Rust tooling comes
+# from rustup. Fail fast with the fix instead of starting the frontend and
+# erroring later.
 CHECK_AIR = command -v air >/dev/null 2>&1 || { echo "air not found — run 'make install-tools'"; exit 1; };
-# Air dies at startup ('Process Exit with Code 1') before binding :8080 when
-# JWT_SECRET is a placeholder — the frontend would build fine and then fail
-# every fetch. Known-weak values are defined in backend/internal/config
-# (insecureSecrets); the ($(...)? form also matches an empty/missing value so
-# .env files seeded straight from .env.example are caught before air spawns.
+CHECK_CARGO = command -v cargo >/dev/null 2>&1 || { echo "cargo not found — install Rust from https://rustup.rs"; exit 1; };
+# The backend exits at startup when JWT_SECRET is a placeholder — the frontend
+# would build fine and then fail every fetch. Known-weak values are defined in
+# backend/internal/config (insecureSecrets) and mirrored in
+# backend-rust/src/config.rs; the ($(...)? form also matches an empty/missing
+# value so .env files seeded straight from .env.example are caught before the
+# API spawns.
 CHECK_ENV = grep -Eq '^JWT_SECRET=(your-secret-key-here|default-secret-change-this|dev-secret-change-me|changeme|secret)?$$' $(ENV_FILE) 2>/dev/null && { \
 		echo "JWT_SECRET is an insecure placeholder in $(notdir $(ENV_FILE)) — fix with:"; \
 		echo '  sed -i "s|^JWT_SECRET=.*|JWT_SECRET=dev-jwt-life-tracker-6b3f9c2e7d4a8150b2e6c9f3a7d1e5b0|" .env'; \
@@ -204,12 +219,15 @@ ENSURE_S3_EMULATOR = if grep -qE '^AWS_ENDPOINT_URL=..' $(ENV_FILE) 2>/dev/null;
 	fi
 
 dev: setup db-up
-	@echo "==> fast lane: air (api :8080) + next dev (web :3000) + compose databases"
-	$(CHECK_AIR)
+	@echo "==> fast lane: Rust API :8080 + next dev :3000 + compose databases"
+	$(CHECK_CARGO)
 	@echo "==> env file: $(notdir $(ENV_FILE))"
 	@[ -f "$(ENV_FILE)" ] || (echo ".env/.env.example not found — run 'make setup'"; exit 1)
 	$(CHECK_ENV)
 	@$(ENSURE_S3_EMULATOR)
+	@if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx golang_api_server; then \
+		echo "✗ the Go api container is holding :8080 — run 'make stop' first"; exit 1; \
+	fi
 	@until docker exec golang_api_postgres pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 	@[ -d frontend/node_modules ] || (echo "==> installing frontend deps"; cd frontend && npm install)
 	@echo "==> frontend: next dev on :3000 (NEXT_PUBLIC_API_URL -> :8080/api)"
@@ -219,8 +237,8 @@ dev: setup db-up
 	setsid sh -c 'cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8080/api exec npm run dev' & \
 	fe_pid=$$!; \
 	trap 'kill -- -$$fe_pid 2>/dev/null' EXIT INT; \
-	echo "==> backend: air on :8080 (Ctrl-C stops both)"; \
-	cd backend && air -c .air.toml; \
+	echo "==> backend: cargo on :8080 (Ctrl-C stops both)"; \
+	cd backend-rust && $(RUST_RUN); \
 	status=$$?; kill -- -$$fe_pid 2>/dev/null; exit $$status
 
 # Certificates dir the aws-emulator container writes its per-start TLS cert
@@ -329,13 +347,11 @@ backend-dev: hooks db-up
 	# config.Load() walks up from backend/ and picks up the root .env.
 	cd backend && air -c .air.toml
 
-# --- Rust backend (optional; the Go API remains the default) ---
+# --- Rust backend ---
 #
-# The Rust rewrite lives in backend-rust/ and is validated separately while
-# the Go service stays the behavioral/performance baseline. These targets do
-# not replace or rewire any Go target. `backend-rust-dev` reuses the same dev
-# databases and root .env as `backend-dev`, but both APIs bind :8080, so run
-# one at a time.
+# The Rust rewrite lives in backend-rust/. It is the backend behind `make dev`
+# (the host fast lane); the container modes (`dev-container`, `dev-full`, prod)
+# still build the Go API. Both APIs bind :8080, so run one at a time.
 backend-rust-check: backend-rust-fmt backend-rust-clippy
 
 backend-rust-fmt:
@@ -351,8 +367,9 @@ backend-rust-build:
 	cd backend-rust && cargo build --release --locked --bins
 
 backend-rust-dev: db-up
+	$(CHECK_CARGO)
 	$(CHECK_ENV)
-	cd backend-rust && cargo run --bin life-tracker-api
+	cd backend-rust && $(RUST_RUN)
 
 # Essential E2E: production router + real JWT auth middleware against the
 # compose test DBs. Guarded by the `e2e` build tag, so the regular suite

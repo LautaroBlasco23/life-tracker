@@ -2,11 +2,11 @@
 
 The stack runs in three container/host modes plus the mobile dev loop, one diagram each. All are started from the repository root (`make dev`, `make dev-container`, `make dev-full`, `make mobile`) and stopped with `make stop`; see [Getting Started](./getting-started.md) for details.
 
-## 1. `make dev` — fast lane (host-run, hot reload)
+## 1. `make dev` — fast lane (host-run, Rust API)
 
-`next dev` serves the app on `:3000` with HMR and the API hot-reloads on the host with air (`:8080`), so a save is live in seconds — no image rebuild, no static export. Only the databases run in compose (`:5432`, `:27017`); the frontend talks to the API directly and the backend's CORS middleware allows it in dev. Migrations run from the API on every (re)start. Ctrl-C stops air and the frontend; the databases stay up until `make stop` / `make db-down`.
+`next dev` serves the app on `:3000` with HMR and the **Rust API** (`backend-rust/`) runs on the host (`:8080`), hot-reloading with `cargo-watch` when it is installed (plain `cargo run` otherwise, so re-run after backend edits). A save is live in seconds — no image rebuild, no static export. Only the databases run in compose (`:5432`, `:27017`); the frontend talks to the API directly and the API's CORS middleware allows it in dev. Migrations run from the API on every (re)start. Ctrl-C stops the API and the frontend; the databases stay up until `make stop` / `make db-down`.
 
-Use this for the daily edit loop. It does not exercise the prod Dockerfile, the static export, or the nginx proxy — that's what the container lane is for.
+Use this for the daily edit loop. It does not exercise the prod Dockerfile, the static export, or the nginx proxy — that's what the container lane is for. The container lanes still run the Go API; use `make backend-dev` when you need the Go server on the host instead.
 
 ## 2. `make dev-container` — container mode
 
