@@ -14,6 +14,9 @@ Monorepo for a personal life-tracking app: web frontend, native Android
 - `backend/` — Go API (Gin + GORM + MongoDB, JWT). Domain-driven:
   `internal/domain/<name>/{controller,service,repository,model,dto,routes}`.
   Has its own `CLAUDE.md` — read it for backend work.
+- `backend-rust/` — complete Rust port of the API (Axum + SQLx + MongoDB, 13
+  domains, 95 routes). Optional: Go remains the default API. The completed
+  three-run comparison is in `docs/performance-rust.md`.
 - `packages/shared/` — code shared by web + mobile: `services/`, `types/`, `lib/`
   (incl. `theme-colors.ts`, `activity-templates.ts`), i18n (`messages/{en,es}.json`,
   `language-context.tsx`). No build step; consumed from source.

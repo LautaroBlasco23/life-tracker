@@ -1,0 +1,10 @@
+# Kept in sync with backend-rust/Dockerfile.dockerignore, which BuildKit uses
+# when the build context is the repository root (see backend-rust/Dockerfile).
+
+**/.git
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/out
+backend-rust/target

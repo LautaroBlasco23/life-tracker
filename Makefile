@@ -60,6 +60,8 @@ COMPOSE := docker compose -f docker-compose.yml
 	test-web test-web-e2e test-web-e2e-ui test-shared test-mobile \
 	loadtest loadtest-% loadtest-stack-up loadtest-stack-down \
 	backend-dev backend-start setup install-tools code-check hooks \
+	backend-rust-check backend-rust-fmt backend-rust-clippy \
+	test-backend-rust backend-rust-build backend-rust-dev \
 	fe-run-dev fe-build-dev fe-logs-dev fe-shell-dev fe-clean \
 	fe-docker-up fe-docker-down fe-docker-restart \
 	db-up db-down db-remove db-test-up db-test-down db-test-remove \
@@ -93,6 +95,14 @@ help:
 	@printf "    make tests          every test command (unit · e2e · coverage)\n"
 	@printf "    make loadtest       k6 full suite — also: loadtest-breakpoint / -soak / -tap\n"
 	@printf "\n"
+	@printf "$(GREEN)  RUST (optional)$(RST) — the Go API remains the default\n"
+	@printf "    make backend-rust-check   fmt check + clippy -D warnings (aggregate)\n"
+	@printf "    make backend-rust-fmt     cargo fmt --all -- --check\n"
+	@printf "    make backend-rust-clippy  cargo clippy --all-targets -- -D warnings\n"
+	@printf "    make test-backend-rust    cargo test (DB tests need TEST_* env)\n"
+	@printf "    make backend-rust-build   cargo build --release --locked --bins\n"
+	@printf "    make backend-rust-dev     run the Rust API (:8080; stop Go api first)\n"
+	@printf "\n"
 	@printf "$(GREEN)  DOCS$(RST)\n"
 	@printf "    make docs           build + open the docs page (docs/index.html, self-contained)\n"
 	@printf "\n"
@@ -111,6 +121,10 @@ components:
 	@printf "    make %-18s %s\n" "code-check"       "gofumpt + golangci-lint (with --fix)"
 	@printf "    make %-18s %s\n" "install-tools"    "gofumpt, golangci-lint, air, gotestsum"
 	@printf "    make %-18s %s\n" "hooks"            "install git hooks (backend/.githooks)"
+	@printf "    make %-18s %s\n" "backend-rust-check" "Rust fmt check + clippy -D warnings (optional)"
+	@printf "    make %-18s %s\n" "test-backend-rust"  "Rust cargo test (optional; Go remains default)"
+	@printf "    make %-18s %s\n" "backend-rust-build" "Rust release build (optional)"
+	@printf "    make %-18s %s\n" "backend-rust-dev"   "run the Rust API (optional; Go remains default)"
 	@printf "\n"
 	@printf "$(GREEN)  🖥️  Frontend only$(RST)\n"
 	@printf "    make %-18s %s\n" "fe-run-dev"       "dev container with hot reload on :3000"
@@ -264,7 +278,7 @@ dev-full: setup s3-emulator-certs
 # passed — pass them all explicitly so every service of the project (including
 # observability + loadtest) is removed, plus the running web container.
 stop:
-	$(COMPOSE) --profile observability --profile loadtest --profile aws-emulator down
+	$(COMPOSE) --profile observability --profile loadtest --profile aws-emulator --profile rust down
 	@# `make dev`'s frontend runs on the host, not in compose — compose down
 	@# can't stop it. Kill any next dev / next-server belonging to this repo
 	@# (next-server retitles its cmdline, so match it via /proc cwd instead).
@@ -314,6 +328,31 @@ backend-dev: hooks db-up
 	@until docker exec golang_api_postgres pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 	# config.Load() walks up from backend/ and picks up the root .env.
 	cd backend && air -c .air.toml
+
+# --- Rust backend (optional; the Go API remains the default) ---
+#
+# The Rust rewrite lives in backend-rust/ and is validated separately while
+# the Go service stays the behavioral/performance baseline. These targets do
+# not replace or rewire any Go target. `backend-rust-dev` reuses the same dev
+# databases and root .env as `backend-dev`, but both APIs bind :8080, so run
+# one at a time.
+backend-rust-check: backend-rust-fmt backend-rust-clippy
+
+backend-rust-fmt:
+	cd backend-rust && cargo fmt --all -- --check
+
+backend-rust-clippy:
+	cd backend-rust && cargo clippy --all-targets --locked -- -D warnings
+
+test-backend-rust:
+	cd backend-rust && cargo test --all-targets --locked
+
+backend-rust-build:
+	cd backend-rust && cargo build --release --locked --bins
+
+backend-rust-dev: db-up
+	$(CHECK_ENV)
+	cd backend-rust && cargo run --bin life-tracker-api
 
 # Essential E2E: production router + real JWT auth middleware against the
 # compose test DBs. Guarded by the `e2e` build tag, so the regular suite
@@ -433,6 +472,7 @@ tests:
 	@printf "    make %-24s %s\n" "test-backend-only" "backend suite against already-running test DBs (no up/down)"
 	@printf "    make %-24s %s\n" "test-backend-coverage" "backend suite + coverage profile (report-only)"
 	@printf "    make %-24s %s\n" "test-backend-e2e" "backend E2E — production router + real JWT (build tag e2e)"
+	@printf "    make %-24s %s\n" "test-backend-rust" "Rust cargo test (optional; DB tests skip without TEST_* env)"
 	@printf "    make %-24s %s\n" "test-web" "web component tests (vitest + Testing Library)"
 	@printf "    make %-24s %s\n" "test-web-e2e" "web E2E headless (Playwright) — needs 'make dev-container' up"
 	@printf "    make %-24s %s\n" "test-web-e2e-ui" "web E2E headed (Playwright) — prompts for lane, local only"

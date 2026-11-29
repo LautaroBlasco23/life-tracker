@@ -16,6 +16,9 @@
 #                  local image-upload development; the api service targets
 #                  it via AWS_ENDPOINT_URL when it is set in .env (the
 #                  container lane points at the s3-pipe TLS bridge)
+#   rust           optional Rust API rewrite (api-rust, :8081 + metrics :9092)
+#                  for contract/performance validation; the Go `api` service
+#                  remains the default stack
 #
 # Test databases reuse the same postgres/mongodb definitions: their names,
 # ports, volumes and network are env-parameterized, so
@@ -68,6 +71,50 @@ services:
       # GET, not --spider (HEAD): the /health route only answers GET, so
       # --spider's HEAD request 404s and the container reports unhealthy
       # while actually serving fine.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - golang_api_network
+
+  # Optional Rust API (profile `rust`). Never started by a plain compose up;
+  # the Go `api` service above remains the default stack. Build context is the
+  # repository root because backend-rust/Dockerfile consumes the shared Go
+  # migration files. Ports are variables with non-colliding defaults so both
+  # APIs can run side by side (Go API :8080, Rust API :8081, metrics :9092).
+  api-rust:
+    profiles: ["rust"]
+    build:
+      context: .
+      dockerfile: backend-rust/Dockerfile
+    container_name: lifetracker_rust_api
+    restart: unless-stopped
+    ports:
+      - "${RUST_API_PORT:-8081}:8080"
+      - "${RUST_METRICS_PORT:-9092}:9091"
+    env_file:
+      - .env
+    # Same env names/overrides as the Go `api` service: .env keeps localhost
+    # hosts for host-run tooling, so force compose service names here.
+    environment:
+      DB_HOST: postgres
+      MONGO_URI: "" # empty -> config falls back to building from MONGO_HOST
+      MONGO_HOST: mongodb
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      S3_BUCKET: ${S3_BUCKET:-lifetracker-images}
+      S3_PUBLIC_URL: ${S3_PUBLIC_URL:-}
+      AWS_CA_BUNDLE: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
       interval: 30s
       timeout: 10s

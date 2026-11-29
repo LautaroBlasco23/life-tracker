@@ -8,6 +8,36 @@ GitHub Actions workflows live in `.github/workflows/` at the **repository root**
 - **`api-perf-smoke` job**: after `test`, boots the self-contained load-test stack (`make loadtest-stack-up`) and runs the k6 `smoke.js` lane (one fresh user, seconds) against the compose API on `:8080`. k6 thresholds (p95, error rate) fail the PR on breach. Heavy load-test lanes run nightly instead — see `nightly-loadtest.yml`.
 - **`build-push` job**: runs **only on `vX.Y.Z` tags** — builds and pushes the backend image to Docker Hub (`*DOCKERHUB_USERNAME*/lifetracker-backend`) tagged `X.Y.Z`, `X.Y` and `latest`, and uploads the per-domain JSON endpoint files from `backend/endpoints/` as an artifact.
 
+## `backend-rust-ci.yml`
+
+Optional validation for the complete Rust rewrite in `backend-rust/` (13
+domains, 95 `/api` operations); the Go API and `backend-ci.yml` remain the
+default release path. Rust stays optional: its three-run Go-vs-Rust performance
+comparison is published in [`performance-rust.md`](./performance-rust.md). The
+workflow is path-filtered
+(pushes and PRs) to `backend-rust/**`, the shared SQL migrations under
+`backend/internal/database/migrations/**`, `packages/shared/**`, the k6
+`loadtest/**` harness, `scripts/compare-backend-performance.sh`, the compose
+file and `Makefile`, so unrelated PRs do not spend Rust build minutes. It is
+not a required check on `main`.
+
+- **`quality` job**: rustup stable with rustfmt + clippy, cached cargo
+  registry/target, then `cargo fmt --check`, `cargo clippy --all-targets
+  --locked -- -D warnings`, `cargo test --all-targets --locked` (hermetic —
+  the DB integration test skips itself; includes the 95-operation route
+  contract suite) and `cargo build --release --locked --bins`.
+- **`integration` job**: real Postgres 16 + Mongo 7 service containers with
+  explicit non-secret CI credentials. It exports `TEST_POSTGRES_DSN`,
+  `TEST_MONGO_URI` and `TEST_MONGO_DATABASE` (never repository `.env` files),
+  then runs `cargo test --all-targets --locked -- --test-threads=1
+  --nocapture` so the shared test databases are not raced. `src/testing.rs`
+  runs the shared SQL migrations and Mongo indexes; the job fails if the test
+  reports a skip instead of exercising the databases.
+- **`docker` job**: after `quality`, builds `backend-rust/Dockerfile` with the
+  repository root as context (the image needs the shared migrations) using
+  the same pinned Buildx/build-push actions and GHA layer cache as
+  `backend-ci.yml`. It does not push.
+
 ## `frontend-ci.yml`
 
 - **`lint` job**: PR gate (unconditional — see Merge ruleset; path-filtered on pushes touching `frontend/**` + `packages/shared/**`) — prettier check, vitest unit tests, **coverage hard gate** (`test:coverage` with per-glob floors — currently ~85.8%/76.1% measured, floors ratchet upward only; totals to the job summary + html artifact), `tsc --noEmit`, and a **prod dependency audit** (`node scripts/audit-prod.mjs`).

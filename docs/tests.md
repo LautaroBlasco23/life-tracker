@@ -59,6 +59,44 @@ the floor is consistent, but per-domain numbers can understate social.
 - Scope (deliberately small): health, register → login → refresh (real JWT issuance), anonymous call to a protected route → 401, `/users/me` + `/activities/today`, activity + note create/list lifecycle with the issued token, and the **route contract check** (`service.json` must list every `/api/*` route the production router registers — and nothing unregistered — since that JSON ships as a release artifact).
 - Data strategy: unique usernames per run (`e2e_<timestamp>`), no truncation — coexists with the unit suite on the same DBs.
 
+## Rust backend tests (optional, implemented)
+
+The Rust rewrite in `backend-rust/` is a complete 13-domain port with its own
+suite while the Go backend remains the baseline/default. None of these targets
+are part of `make test`.
+
+| Command | What it does |
+|---|---|
+| `make backend-rust-fmt` | `cargo fmt --all -- --check` |
+| `make backend-rust-clippy` | `cargo clippy --all-targets --locked -- -D warnings` |
+| `make backend-rust-check` | fmt check + clippy (CI lint gate) |
+| `make test-backend-rust` | `cargo test --all-targets` — hermetic; DB suites skip without the DB variables |
+| `cargo test --test route_contract_api_surface --locked` | route contract: 95 `/api` operations, 5 public, compared with the Go registrations and `service.json`; no DB needed |
+| `make backend-rust-build` | `cargo build --release --locked --bins` |
+
+The suite mixes unit tests in `src/`, HTTP-level tests that drive the real
+router with `tower::ServiceExt::oneshot`, the repository-only route contract
+suite, and database integration tests (`tests/*_db.rs`,
+`tests/*_integration.rs`, `tests/calendar_time_reminder_*.rs`) that mirror the
+Go domains against the isolated test databases.
+
+Database-backed integration tests use the Go suite's isolated test databases.
+Start them with `make db-test-up`, then export the explicit variables in the
+test process — the helper deliberately does not read `backend/.env.test`:
+
+```bash
+TEST_POSTGRES_DSN='postgres://postgres:<password>@127.0.0.1:5433/life_tracker_test?sslmode=disable' \
+TEST_MONGO_URI='mongodb://admin:<password>@127.0.0.1:27018' \
+TEST_MONGO_DATABASE=life_tracker_test \
+  make test-backend-rust
+```
+
+`src/testing.rs` connects to both databases, runs the shared SQL migrations
+from `backend/internal/database/migrations/`, and creates the Mongo indexes
+before the test assertions. CI (`.github/workflows/backend-rust-ci.yml`) uses
+service containers with non-secret credentials and runs the integration test
+serially (`--test-threads=1`); a silent skip is treated as a failure.
+
 ## Shared package tests (Vitest)
 
 `make test-shared` — pure-TS unit tests in a node environment (no DOM).
