@@ -2,7 +2,7 @@
 #
 # Regenerate videos/app-demo.mp4 (see videos/APP-DEMO-GUIDE.md).
 #
-# Boots the standard dev lane (compose databases, air API on :8080, next dev
+# Boots the standard dev lane (compose databases, Rust API on :8080, next dev
 # on :3000), records the app demo with the committed Playwright pipeline,
 # renders it with ffmpeg, copies the result into videos/, and stops the
 # servers it started. Intentionally NOT wired into the Makefile — this
@@ -21,7 +21,7 @@ fail() { printf 'generate-app-demo: %s\n' "$*" >&2; exit 1; }
 
 # --- Prerequisites ---------------------------------------------------------
 command -v ffmpeg >/dev/null 2>&1 || fail "ffmpeg not found on PATH."
-command -v air >/dev/null 2>&1 || fail "air not found on PATH (go install github.com/air-verse/air@latest)."
+command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH (install Rust from https://rustup.rs)."
 command -v node >/dev/null 2>&1 || fail "node not found on PATH."
 [ -f "$REPO_ROOT/.env" ] || fail ".env not found — run 'make setup' first."
 [ -d "$FRONTEND/node_modules" ] || fail "frontend/node_modules missing — run 'npm install' inside frontend/."
@@ -33,19 +33,20 @@ port_busy 8080 && fail "port 8080 already in use — is the API already running?
 cleanup() {
   log "stopping servers started by this script"
   pkill -f "$FRONTEND/node_modules/.bin/[n]ext" 2>/dev/null || true
-  pkill -f "[a]ir -c .air.toml" 2>/dev/null || true
+  pkill -f "cargo run --bin [l]ife-tracker-api" 2>/dev/null || true
+  pkill -f "[l]ife-tracker-api" 2>/dev/null || true
 }
 trap cleanup EXIT INT
 
-# --- Dev lane (compose databases + air API + next dev) ---------------------
+# --- Dev lane (compose databases + cargo API + next dev) -------------------
 log "starting databases (compose)"
 make -C "$REPO_ROOT" db-up >/dev/null
-until docker exec golang_api_postgres pg_isready -U postgres >/dev/null 2>&1; do
+until docker exec lifetracker_postgres pg_isready -U postgres >/dev/null 2>&1; do
   sleep 1
 done
 
-log "starting API (air) on :8080 — log: $LOG_DIR/api.log"
-( cd "$REPO_ROOT/backend" && setsid air -c .air.toml >"$LOG_DIR/api.log" 2>&1 ) &
+log "starting API (cargo) on :8080 — log: $LOG_DIR/api.log"
+( cd "$REPO_ROOT/backend" && setsid cargo run --bin life-tracker-api >"$LOG_DIR/api.log" 2>&1 ) &
 
 log "starting web (next dev) on :3000 — log: $LOG_DIR/web.log"
 ( cd "$FRONTEND" && setsid env NEXT_PUBLIC_API_URL=http://localhost:8080/api \

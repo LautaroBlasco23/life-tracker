@@ -6,9 +6,9 @@ root Makefile is the single entry point for all of them:
 - `make test` — every unit/component suite in one go (shared · web · mobile ·
   backend). No E2E inside it.
 - `make tests` — prints every test command with a one-liner each.
-- E2E and performance are separate targets (`make test-backend-e2e`,
-  `make test-web-e2e`, `make e2e-mobile`, `make loadtest`): they need extra
-  infrastructure (isolated test DBs, the full-stack container lane, a local
+- E2E and performance are separate targets (`make test-web-e2e`,
+  `make e2e-mobile`, `make loadtest`): they need extra
+  infrastructure (the full-stack container lane, a local
   AVD, the k6 stack) and run slower — opt in deliberately.
 
 Details and conventions: see the per-project sections below (this file is
@@ -18,84 +18,52 @@ the source of truth; `docs/index.html` is generated from it by `make docs`).
 
 | Project | Unit | Component | Integration | E2E | Performance |
 |---|---|---|---|---|---|
-| backend | service logic, table-driven | — | repositories/controllers against the real compose test DBs — **one suite with unit, no tag split** | `tests/e2e` (`e2e` build tag): production router + real JWT | k6: smoke on PRs, full suite nightly |
+| backend | unit tests in `src/` (service logic, DTOs, config, timezone) | HTTP suites drive the real router with `tower::ServiceExt::oneshot` | `tests/*_db.rs` / `*_integration.rs` against the real compose test DBs — one suite with no tag split | — (no separate E2E suite) | k6: full suite nightly |
 | web (`frontend/`) | pure logic: calendar libs, palette parity | components/contexts with RTL + jsdom; `@shared` services mocked | — | Playwright (chromium) on the full-stack container lane | — |
 | shared (`packages/shared/`) | pure TS logic: theme tokens, i18n en/es parity, auth service — protects both consumers at once | — | — | — | — |
 | mobile (`apps/mobile/`) | JUnit4 logic tests: calendar-week port, notes autosave + markdown styler, i18n en/es parity, theme-token contrast | — | MockWebServer repository tests (auth wire flow, activities, finance, profile, data backup, reminders, routines, time; notes multipart upload; revert-last format) | Maestro on-device: `make e2e-mobile` — 7 flows, local pre-push gate (no CI emulator) | — |
 
 ## Backend tests
 
-`make test-backend` — unit and integration as one suite
-(`gotestsum --format=short-verbose`, testify inside).
-Service logic is table-driven (`internal/domain/<name>/service`); repositories
-and controllers run against isolated Docker test databases — mocking GORM is
-worse than the isolation the compose DBs give — and controller tests build
-their own routers with inline auth fakes.
+`make test-backend` — the Rust suite in `backend/`
+(`cargo test --all-targets --locked`), unit and database integration as one
+suite. Unit tests inside `src/` cover domain logic, DTO validation, timezone
+helpers, pagination, config, migrations and metrics. HTTP-level suites
+(`tests/auth_user_http.rs`, `tests/notes_upload.rs`, `tests/foundation.rs`,
+`tests/domain_metrics.rs`) drive the real router with
+`tower::ServiceExt::oneshot` and need no external services.
 
 | Command | What it does |
 |---|---|
-| `make test-backend` | Starts test DBs (`docker-compose.yml` with `backend/.env.test`), runs `gotestsum -race`, stops DBs |
+| `make test-backend` | Starts test DBs (`docker-compose.yml` with `backend/.env.test`), runs `cargo test --all-targets --locked`, stops DBs |
 | `make test-backend-only` | Runs the suite against already-running test DBs |
-| `make test-backend-coverage` | Same suite + coverage profile (hard gate vs the floor below) |
-| `make code-check` | Format + lint (`golangci-lint`) |
+| `make code-check` | Format + lint (`cargo fmt --check` + `cargo clippy --all-targets --locked -- -D warnings`) |
 | `make db-test-up` / `make db-test-down` / `make db-test-remove` | Manage the test databases manually (up / stop / remove + volumes) |
 
-Coverage is a **hard gate** with a ratchet policy: CI fails when the total
-drops below the floor (61.0%, set just under the Nov 2026 post-ratchet baseline
-of **61.3%** — Phase 5 took it up from the 49.1% starting point). Floors may
-only move up — raise them as suites mature, never lower them to land a change.
-Measurement caveat: suites living outside `internal/domain/<name>` (e.g. the
-social test package) don't attribute their executions back to the domain
-packages in the per-package profile; the gate uses the same aggregation, so
-the floor is consistent, but per-domain numbers can understate social.
+There is no separate Go-style E2E suite: HTTP-level tests build and drive the
+production router in-process, and the database-backed suite covers the
+repositories and services end to end against isolated Docker test databases.
 
-### Essential E2E suite (build tag `e2e`)
-
-`make test-backend-e2e` — `backend/tests/e2e/` exercises the **production router** (real route registry, real JWT auth middleware, full middleware chain) against the real test DBs — unlike the controller tests, which build their own routers with inline auth fakes.
-
-- Run locally and in CI (compose test DBs).
-- Runs in CI inside the backend `test` job.
-- Excluded from the default suite by the `//go:build e2e` tag, so `make test-backend` (and the `make test` aggregate) stays fast.
-- Scope (deliberately small): health, register → login → refresh (real JWT issuance), anonymous call to a protected route → 401, `/users/me` + `/activities/today`, activity + note create/list lifecycle with the issued token, and the **route contract check** (`service.json` must list every `/api/*` route the production router registers — and nothing unregistered — since that JSON ships as a release artifact).
-- Data strategy: unique usernames per run (`e2e_<timestamp>`), no truncation — coexists with the unit suite on the same DBs.
-
-## Rust backend tests (optional, implemented)
-
-The Rust rewrite in `backend-rust/` is a complete 13-domain port with its own
-suite while the Go backend remains the baseline/default. None of these targets
-are part of `make test`.
-
-| Command | What it does |
-|---|---|
-| `make backend-rust-fmt` | `cargo fmt --all -- --check` |
-| `make backend-rust-clippy` | `cargo clippy --all-targets --locked -- -D warnings` |
-| `make backend-rust-check` | fmt check + clippy (CI lint gate) |
-| `make test-backend-rust` | `cargo test --all-targets` — hermetic; DB suites skip without the DB variables |
-| `cargo test --test route_contract_api_surface --locked` | route contract: 95 `/api` operations, 5 public, compared with the Go registrations and `service.json`; no DB needed |
-| `make backend-rust-build` | `cargo build --release --locked --bins` |
-
-The suite mixes unit tests in `src/`, HTTP-level tests that drive the real
-router with `tower::ServiceExt::oneshot`, the repository-only route contract
-suite, and database integration tests (`tests/*_db.rs`,
-`tests/*_integration.rs`, `tests/calendar_time_reminder_*.rs`) that mirror the
-Go domains against the isolated test databases.
-
-Database-backed integration tests use the Go suite's isolated test databases.
-Start them with `make db-test-up`, then export the explicit variables in the
-test process — the helper deliberately does not read `backend/.env.test`:
+Database-backed integration tests (`tests/*_db.rs`, `tests/*_integration.rs`,
+`tests/calendar_time_reminder_*.rs`) use the isolated test databases. Start
+them with `make db-test-up`, then either run `make test-backend-only` (it
+sources `backend/.env.test`) or export the explicit variables in the test
+process — the test helper itself deliberately does not read `.env.test`:
 
 ```bash
+cd backend
 TEST_POSTGRES_DSN='postgres://postgres:<password>@127.0.0.1:5433/life_tracker_test?sslmode=disable' \
 TEST_MONGO_URI='mongodb://admin:<password>@127.0.0.1:27018' \
 TEST_MONGO_DATABASE=life_tracker_test \
-  make test-backend-rust
+  cargo test --all-targets --locked -- --test-threads=1
 ```
 
-`src/testing.rs` connects to both databases, runs the shared SQL migrations
-from `backend/internal/database/migrations/`, and creates the Mongo indexes
-before the test assertions. CI (`.github/workflows/backend-rust-ci.yml`) uses
+`src/testing.rs` connects to both databases, runs the SQL migrations from
+`backend/migrations/`, and creates the Mongo indexes before the test
+assertions. CI ([`backend-ci.yml`](../.github/workflows/backend-ci.yml)) uses
 service containers with non-secret credentials and runs the integration test
 serially (`--test-threads=1`); a silent skip is treated as a failure.
+
 
 ## Shared package tests (Vitest)
 
@@ -219,7 +187,7 @@ PR CI is dependency-aware: each workflow's `paths:` filter triggers only the sui
 
 - `frontend-ci.yml` → prettier, `npm test` (vitest), **coverage hard gate** (`test:coverage` with per-glob thresholds, pipefail-preserved exit code; artifact + job summary), `tsc --noEmit`, a **`shared-tests` job** (shared suite with its own coverage gate — previously the shared package was never tested in CI), and the **`e2e` job** (Playwright essential suite on the full-stack container lane). Triggers on `frontend/**` + `packages/shared/**`.
 - `mobile-ci.yml` → Kotlin `assembleDebug` + unit tests across all mobile Gradle modules, then the **logic-layer coverage floor gate** (aggregate Jacoco XML, `:domain` + `:core:network` LINE counters vs 50.0%). Triggers on `apps/mobile/**` only (the mobile app does not consume `packages/shared`).
-- `backend-ci.yml` → golangci-lint, integration suite **with coverage** against the compose test DBs (summary + artifact + **coverage floor gate**, 61.0%), **essential E2E suite** (build tag `e2e` — includes the `service.json` route contract check), and the **`api-perf-smoke` job** (k6 `smoke.js` against the load-test stack's API; thresholds fail the PR). Triggers on `backend/**`, the compose/nginx/scripts files, `Makefile` — including the Makefile's test-target names.
+- `backend-ci.yml` → Rust `fmt` · `clippy` · hermetic `cargo test` · release build, a serial **DB integration job** (real Postgres + Mongo service containers; a silent skip fails the job) and a Docker image build from `./backend`. Triggers on `backend/**`, `packages/shared/**`, `loadtest/**`, the compose file and `Makefile`.
 - `nightly-loadtest.yml` → full k6 suite on a daily cron (`0 3 * * *`) + manual dispatch (`REMOTE_WRITE=0`, reports artifact). Heavy lanes are nightly-only; PRs get the smoke lane only.
 - `release.yml` / `pr-title.yml` unchanged (release-please + Conventional Commits enforcement).
 
@@ -271,6 +239,6 @@ make loadtest-tap                      # raw API responses in the terminal
 make loadtest-tap TAP_PATH=/api/notes TAP_INTERVAL=2   # time | status | latency | body
 ```
 
-Notes: disable live streaming with `REMOTE_WRITE=0`. The load-test stack is self-contained (the `loadtest` profile services in `docker-compose.yml` — pinned credentials, their own volumes), so it works regardless of `.env` and never touches dev DB data. Prometheus runs with remote-write receiver + native histograms enabled (`docker-compose.yml`), and app metrics are scraped every 5s (`backend/monitoring/prometheus.yml`). Dashboards are provisioned automatically from `backend/monitoring/grafana/provisioning/dashboards/`.
+Notes: disable live streaming with `REMOTE_WRITE=0`. The load-test stack is self-contained (the `loadtest` profile services in `docker-compose.yml` — pinned credentials, their own volumes), so it works regardless of `.env` and never touches dev DB data. Prometheus runs with remote-write receiver + native histograms enabled (`docker-compose.yml`), and app metrics are scraped every 5s (`docker/monitoring/prometheus.yml`). Dashboards are provisioned automatically from `docker/monitoring/grafana/provisioning/dashboards/`.
 
-**In CI**: PRs touching the backend run only `smoke.js` (one user, seconds, thresholds gate the PR) against the load-test stack's API — see the `api-perf-smoke` job in `backend-ci.yml`. The full suite runs nightly via `nightly-loadtest.yml` (cron `0 3 * * *`, also manual via workflow_dispatch; results artifact in `loadtest/reports/`). Heavy lanes are deliberately kept out of PRs.
+**In CI**: the full k6 suite runs nightly via `nightly-loadtest.yml` (cron `0 3 * * *`, also manual via workflow_dispatch; results artifact in `loadtest/reports/`). Heavy lanes are deliberately kept out of PRs.

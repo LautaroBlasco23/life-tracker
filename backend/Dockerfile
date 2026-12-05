@@ -1,29 +1,89 @@
-FROM golang:1.27-alpine AS builder
-RUN apk add --no-cache git ca-certificates tzdata
+# syntax=docker/dockerfile:1
+
+# Build with the backend directory as context; the Rust crate and its
+# golang-migrate SQL files live side by side under backend/:
+#
+#   docker build -f backend/Dockerfile -t life-tracker-backend backend
+
+# ---------------------------------------------------------------------------
+# Build stage: stable Rust with the native toolchain aws-lc-sys needs.
+# The crate and its locked dependencies (sqlx 0.9) require Rust 1.94.
+# ---------------------------------------------------------------------------
+FROM rust:1.94.0-bookworm AS builder
+
+# Debian package versions move; pinning them would make the image brittle.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        clang \
+        cmake \
+        libclang-dev \
+        perl \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build/backend
+
+# Dependency layer: compile the real manifest/lockfile against a stub crate so
+# third-party crates are cached independently of the application source.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src/bin \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && printf 'fn main() {}\n' > src/bin/migrate.rs \
+    && : > src/lib.rs \
+    && cargo build --release --locked --bins \
+    && cargo clean -p life-tracker-backend
+
+# Application layer: changes here rebuild only this crate and link the cached
+# dependencies above. Docker preserves host file mtimes, so touch the copied
+# sources: otherwise Cargo can consider the stub artifacts fresh and ship the
+# placeholder binaries.
+COPY src ./src
+RUN find src -type f -exec touch {} + \
+    && rm -rf target/release/.fingerprint/life-tracker-backend-* \
+    && cargo build --release --locked --bins \
+    && install -D -m 0755 target/release/life-tracker-api /out/life-tracker-api \
+    && install -D -m 0755 target/release/life-tracker-migrate /out/life-tracker-migrate
+
+# ---------------------------------------------------------------------------
+# Runtime stage: minimal Debian with CA certs and a health-probe client.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS runtime
+
+# Debian package versions move; pinning them would make the image brittle.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        tzdata \
+        wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1001 appgroup \
+    && useradd --uid 1001 --gid appgroup --no-create-home \
+        --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app/migrations \
+    && chown -R appuser:appgroup /app
+
 WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o main cmd/main/main.go
 
-FROM alpine:3.24
-RUN apk --no-cache add ca-certificates tzdata wget
+COPY --from=builder --chown=appuser:appgroup /out/life-tracker-api ./life-tracker-api
+COPY --from=builder --chown=appuser:appgroup /out/life-tracker-migrate ./life-tracker-migrate
+COPY --chown=appuser:appgroup migrations/ ./migrations/
 
-RUN addgroup -g 1001 -S appgroup && \
-    adduser -u 1001 -S appuser -G appgroup
+# Normal (non-serverless) runtime: the process runs the shared SQL migrations
+# and creates the MongoDB indexes during startup. Ports match main.rs.
+ENV APP_RUNTIME=server \
+    PORT=8080 \
+    MIGRATIONS_DIR=/app/migrations \
+    LOG_LEVEL=info
 
-WORKDIR /app
+USER 1001:1001
 
-COPY --from=builder /app/main .
-COPY --from=builder /app/endpoints /app/endpoints
-
-RUN chown -R appuser:appgroup /app
-
-USER appuser
-
-EXPOSE 8080
+EXPOSE 8080 9091
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=5 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+    CMD ["wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
 
-CMD ["./main"]
+ENTRYPOINT ["./life-tracker-api"]

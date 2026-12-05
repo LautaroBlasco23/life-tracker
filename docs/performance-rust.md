@@ -1,28 +1,36 @@
 # Go vs Rust backend performance comparison
 
-An isolated harness that benchmarks the Go backend (`backend/`, built from
-`backend/Dockerfile` with `backend/` as context) against the Rust backend
-(`backend-rust/`, built with `docker build -f backend-rust/Dockerfile .` from the
-repository root because the image copies shared migrations from `backend/`) with
-the **same** k6 workloads, the same user pool, the same seeded dataset shape, and
-fresh databases for every run.
+> **Historical record.** This document preserves the three-run Go-vs-Rust
+> comparison measured before the Rust API replaced the Go backend. The Go
+> backend and the comparison harness now live in the sibling
+> `go-rust-comparison` worktree (branch `go-rust-comparison`); they are no
+> longer in this repository. Treat the component descriptions and commands
+> below as historical.
 
-Status: the comparison has been run three times on this host; the medians are in
-[Results](#results) below. It does not affect the defaults: `make dev` runs
-Rust on the host, while the container modes and deploy scripts still build Go.
+An isolated harness benchmarked the Go backend (the pre-migration `backend/`,
+built from its Dockerfile) against the Rust backend (now the only backend, in
+`backend/`) with the **same** k6 workloads, the same user pool, the same seeded
+dataset shape, and fresh databases for every run.
+
+Status: the comparison was run three times on this host; the medians are in
+[Results](#results) below. At measurement time `make dev` ran the Rust API on
+the host while the container modes still built Go; both lanes now run the Rust
+API.
 
 ## Files
 
-- `scripts/compare-backend-performance.sh` — orchestration (two sequential
-  backend runs, compose lifecycle, health waits, k6, reports, cleanup).
-- `loadtest/compare/docker-compose.compare.yml` — isolated API + PostgreSQL +
-  MongoDB stack; no host ports, per-run project/volumes.
-- `loadtest/compare/seed.js` — deterministic dataset seeding (not a benchmark).
-- `loadtest/compare/report.py` — aggregates k6 summaries and container stats
-  into `compare.json` and `compare.md`.
-- `loadtest/compare/summarize.py` — aggregates several `compare.json` runs into
-  medians (`<prefix>.json` + `<prefix>.md`); refuses incomplete or failed inputs.
-- `loadtest/compare/.gitignore` — ignores `results/`.
+The harness lived in the comparison worktree and consisted of:
+
+- an orchestration script — two sequential backend runs, compose lifecycle,
+  health waits, k6, reports, cleanup;
+- an isolated API + PostgreSQL + MongoDB compose stack — no host ports,
+  per-run project/volumes;
+- `seed.js` — deterministic dataset seeding (not a benchmark);
+- `report.py` — aggregates k6 summaries and container stats into
+  `compare.json` and `compare.md`;
+- `summarize.py` — aggregates several `compare.json` runs into medians
+  (`<prefix>.json` + `<prefix>.md`); refuses incomplete or failed inputs;
+- a `.gitignore` for the untracked `results/` directory.
 
 The measured workloads are the existing suite, unmodified:
 `loadtest/smoke.js`, `loadtest/read-heavy.js`, `loadtest/write-heavy.js`,
@@ -30,22 +38,25 @@ The measured workloads are the existing suite, unmodified:
 
 ## Quick start
 
+From the `go-rust-comparison` worktree, the harness takes the baseline and
+candidate checkouts and an output directory:
+
 ```bash
 # Stop any running dev stack: it competes for CPU and the script refuses to run
 # next to the pinned `infra` project by default.
 make stop
 
-scripts/compare-backend-performance.sh \
+<harness script> \
   --baseline ../main \
   --candidate . \
   --out /tmp/lifetracker-compare
 ```
 
-Defaults match each backend's packaging: the baseline builds `backend/Dockerfile`
-with `backend/` as context, and the candidate builds `backend-rust/Dockerfile`
-with the **candidate repository root** as context (equivalent to
-`docker build -f backend-rust/Dockerfile .`). The Rust Dockerfile copies shared
-migrations from `backend/`, so `backend-rust/` alone cannot be its build context.
+Defaults matched each backend's packaging: the baseline built the Go
+`backend/Dockerfile` with `backend/` as context, and the candidate built the
+Rust Dockerfile with the **candidate repository root** as context (the image
+copied the shared SQL migrations from `backend/`). The Rust Dockerfile could
+not use its own directory as context for that reason.
 
 Outputs:
 
@@ -139,7 +150,7 @@ throughput by construction.
 ### Aggregate the runs
 
 ```bash
-python3 loadtest/compare/summarize.py \
+python3 summarize.py \
   --out-prefix /tmp/opencode/lifetracker-compare-medians/medians \
   /tmp/opencode/lifetracker-compare-final/compare.json \
   /tmp/opencode/lifetracker-compare-final-run2/compare.json \
@@ -161,36 +172,15 @@ incomplete and invalid for aggregation.
 
 ## Run the whole app against Rust locally
 
-The benchmark harness is not a run mode. To drive the real web app from the
-Rust API on a development machine, run the Rust API container and the Next.js
-dev server on the host. The nginx `web` container is **not** part of this lane:
-it always proxies `/api` to the Go `api:8080` service, so do not start
-`docker compose ... web` expecting Rust.
+This section described the dedicated Rust lane used while Go was still the
+default. It is no longer needed: both current run modes already serve the Rust
+API — `make dev` on the host (`:8080`) and `make dev-container` / `make dev-full`
+in the container lane. See [getting-started.md](./getting-started.md) and
+[deployment-modes.md](./deployment-modes.md) for the supported commands.
 
-Prerequisites (existing repository behaviour, unchanged):
-
-- `make setup` creates `.env` from `.env.example` before the first run; the
-  compose services declare `env_file: .env`, so it must be present. Configure it
-  locally; never commit it.
-- frontend dependencies are installed: `(cd frontend && npm install)` once.
-  `frontend/` sits outside the npm workspaces and has its own install.
-
-```bash
-make stop
-docker compose --profile rust up -d --build postgres mongodb api-rust
-(cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8081/api npm run dev)
-```
-
-- Rust API: `http://localhost:8081` (host `RUST_API_PORT` → container `:8080`).
-- Metrics: `http://localhost:9092/metrics` (host `RUST_METRICS_PORT` → container
-  `:9091`, not published by the Go `api` service).
-- Web app: `http://localhost:3000` (`next dev`).
-- The frontend calls the Rust API cross-origin; local CORS defaults to `*` on
-  both backends (`CORS_ALLOWED_ORIGINS`), and both refuse `*` when
-  `ENVIRONMENT=production`.
-- `make stop` removes the stack (all profiles) and any host `next dev` started
-  from this repository. Override `RUST_API_PORT`/`RUST_METRICS_PORT` if those
-  host ports are taken.
+At measurement time the nginx `web` container proxied `/api` to the Go `api`
+service, so the historical Rust lane ran the Rust API container alongside the
+Next.js dev server on the host and pointed the frontend at it cross-origin.
 
 ## What a run does, in order (identical for both backends)
 
@@ -258,7 +248,7 @@ Follow these when producing numbers you intend to quote:
 |---|---|---|---|
 | `--baseline DIR` | `COMPARE_BASELINE_DIR` | `<repo>/../main` | Go checkout |
 | `--candidate DIR` | `COMPARE_CANDIDATE_DIR` | this repo | Rust checkout |
-| `--out DIR` | `COMPARE_OUT_DIR` | `loadtest/compare/results/<ts>` | output dir |
+| `--out DIR` | `COMPARE_OUT_DIR` | harness `results/<ts>` | output dir |
 | `--workloads "..."` | `COMPARE_WORKLOADS` | `smoke read-heavy write-heavy mixed-rhythms` | phases to run |
 | `--users N` | `COMPARE_USERS` | `100` | user pool size |
 | `--duration D` | `COMPARE_DURATION` | `1m` | read/write duration |
@@ -274,7 +264,7 @@ Follow these when producing numbers you intend to quote:
 | `--baseline-context DIR` | `COMPARE_BASELINE_CONTEXT` | `<baseline>/backend` | build context |
 | `--candidate-context DIR` | `COMPARE_CANDIDATE_CONTEXT` | `<candidate>` (repository root) | build context |
 | `--baseline-dockerfile NAME` | `COMPARE_BASELINE_DOCKERFILE` | `Dockerfile` | Dockerfile inside the context (`<baseline>/backend/Dockerfile`) |
-| `--candidate-dockerfile NAME` | `COMPARE_CANDIDATE_DOCKERFILE` | `backend-rust/Dockerfile` | Dockerfile inside the candidate root |
+| `--candidate-dockerfile NAME` | `COMPARE_CANDIDATE_DOCKERFILE` | `Dockerfile` | Dockerfile inside the candidate root (historical Rust packaging) |
 | `--keep-stack` | `COMPARE_KEEP_STACK=1` | off | leave the last stack up |
 | `--allow-other-stacks` | `COMPARE_ALLOW_OTHER_STACKS=1` | off | do not abort on `infra` |
 | `--overwrite` | `COMPARE_OVERWRITE=1` | off | clear previous harness results in `--out` |
@@ -313,16 +303,15 @@ with `null` for anything unavailable (never an invented value).
 
 ## Rust image contract
 
-The harness builds `--candidate-context` with `--candidate-dockerfile`; both
-flow into compose as `build.context` and `build.dockerfile`. Defaults mirror the
-Rust packaging: context = the candidate repository root, Dockerfile =
-`backend-rust/Dockerfile` (the Compose equivalent of
-`docker build -f backend-rust/Dockerfile .`). This is required because the
-Dockerfile copies shared migrations from `backend/`. Override both only if the
-packaging changes.
+The harness built `--candidate-context` with `--candidate-dockerfile`; both
+flowed into compose as `build.context` and `build.dockerfile`. Defaults mirrored
+the historical Rust packaging: context = the candidate repository root,
+Dockerfile = the Rust Dockerfile inside it. That was required because the
+Dockerfile copied the shared SQL migrations from `backend/`. Override both only
+if the packaging changes.
 
-The image in `backend-rust/Dockerfile` satisfies this contract; the list stays
-here so future packaging changes keep the harness assumptions explicit. It must:
+The Rust image had to satisfy this contract; the list stays here so future
+packaging changes keep the harness assumptions explicit. It must:
 
 - be a **release** build (optimized binary; no dev profile, no hot reload);
 - listen on `0.0.0.0:8080` (`PORT`);
@@ -360,16 +349,15 @@ need to attach a shell or `curl` from another container for debugging.
 
 ## Validation performed
 
-- `bash -n scripts/compare-backend-performance.sh`
-- `shellcheck` (via `koalaman/shellcheck:stable` container): clean
-- `python3 -m py_compile loadtest/compare/report.py`
-- `python3 -m py_compile loadtest/compare/summarize.py`, plus synthetic
+- `bash -n` + `shellcheck` (via `koalaman/shellcheck:stable` container) on the
+  harness orchestration script: clean
+- `python3 -m py_compile` on the report and summarize scripts, plus synthetic
   rejection cases (failed phase, missing metric, failed requests, differing
   configuration, unavailable resource samples, single input) — each exits `2`
   and writes no output
-- `docker compose config` for `loadtest/compare/docker-compose.compare.yml`
-  (both build contexts, healthchecks, no published ports)
-- `k6 inspect loadtest/compare/seed.js` with the pinned k6 image
+- `docker compose config` for the comparison compose file (both build contexts,
+  healthchecks, no published ports)
+- `k6 inspect seed.js` with the pinned k6 image
 - A miniature end-to-end run of the harness (Go baseline vs the same Go image
   as a candidate stand-in, 5 users, `smoke`, `seed` and `read-heavy`) to
   exercise compose lifecycle, health wait, provisioning, seeding, k6
@@ -377,25 +365,24 @@ need to attach a shell or `curl` from another container for debugging.
   validation, not a benchmark result.
 - Three complete Go-vs-Rust comparisons (`20261129T012159Z`,
   `20261129T013304Z`, `20261129T015402Z`) with the full workload set, aggregated
-  by `summarize.py`; see [Results](#results).
+  by the summarize script; see [Results](#results).
 
 ## Cleanup / troubleshooting
 
 The script removes its own project (`down -v --rmi local`). If a run is
-interrupted hard, remove leftovers explicitly:
+interrupted hard, remove leftovers explicitly (from the comparison worktree):
 
 ```bash
-docker compose -p ltcmp-baseline-<runid> -f loadtest/compare/docker-compose.compare.yml down -v
-docker compose -p ltcmp-candidate-<runid> -f loadtest/compare/docker-compose.compare.yml down -v
+docker compose -p ltcmp-baseline-<runid> -f <harness compose file> down -v
+docker compose -p ltcmp-candidate-<runid> -f <harness compose file> down -v
 ```
 
 Common failures:
 
 - `candidate Dockerfile not found` — the candidate path is wrong or the
-  packaging moved. Defaults expect
-  `<candidate>/backend-rust/Dockerfile` with `<candidate>` (repository root) as
-  the build context; override with `--candidate-context`/`--candidate-dockerfile`
-  only if the packaging changes.
+  packaging moved. Defaults expected the historical Rust Dockerfile inside the
+  candidate repository root, which was also the build context; override with
+  `--candidate-context`/`--candidate-dockerfile` only if the packaging changes.
 - `api did not become healthy` — read `<role>/api-startup.log` and
   `<role>/api.log`; usually a missing `/health`, a migration error, or a
   healthcheck tool absent from the image.

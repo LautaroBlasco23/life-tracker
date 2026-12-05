@@ -1,0 +1,15 @@
+# BuildKit reads <Dockerfile>.dockerignore for `docker build -f
+# backend/Dockerfile backend`, so this is the operative ignore file for the
+# backend-directory build context. backend/.dockerignore mirrors it for
+# tools/editors that look beside the Dockerfile.
+#
+# Patterns are relative to the build context (backend/), so the Rust crate's
+# target/ directory is matched at the top level.
+
+**/.git
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/out
+target

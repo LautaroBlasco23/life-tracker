@@ -1,6 +1,6 @@
 # Data Schemas
 
-What the app stores and how the entities relate. Diagrams show **relationships only** — entities and their references; the JSON under each diagram carries the field-level detail. Shapes mirror the backend models (`backend/internal/domain/*/model/`) and the shared types in [`packages/shared/src/types/`](../packages/shared/src/types/). Storage split (what lives in PostgreSQL vs MongoDB) is in [backend.md](./backend.md#architecture).
+What the app stores and how the entities relate. Diagrams show **relationships only** — entities and their references; the JSON under each diagram carries the field-level detail. Shapes mirror the backend models (`backend/src/domains/*/model.rs`) and the shared types in [`packages/shared/src/types/`](../packages/shared/src/types/). Storage split (what lives in PostgreSQL vs MongoDB) is in [backend.md](./backend.md#architecture).
 
 Sections follow the same order as [backend.md](./backend.md), one per domain.
 

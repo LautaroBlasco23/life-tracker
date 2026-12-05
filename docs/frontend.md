@@ -212,7 +212,7 @@ npm run lint:ts  # Type check
 npm run type-check
 ```
 
-> `make code-check` (repo root) is backend-only (gofumpt + golangci-lint).
+> `make code-check` (repo root) is backend-only (cargo fmt + clippy).
 
 ### Building for Production
 

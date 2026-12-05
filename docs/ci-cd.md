@@ -4,39 +4,27 @@ GitHub Actions workflows live in `.github/workflows/` at the **repository root**
 
 ## `backend-ci.yml`
 
-- **`test` job**: path-filtered on pushes (`backend/**` plus compose/nginx/scripts/`Makefile`); on PRs it runs unconditionally (required checks — see Merge ruleset). Runs the integration test suite against the compose test DBs (`make test-backend-coverage` — same suite with a coverage profile; the total goes to the job summary and `coverage.out` is uploaded as an artifact), **Lint (golangci-lint)** and **Vulnerability check (govulncheck)** in the same job, then runs the **essential E2E suite** (`make test-backend-e2e` — production router + real JWT middleware). Go 1.26.
-- **`api-perf-smoke` job**: after `test`, boots the self-contained load-test stack (`make loadtest-stack-up`) and runs the k6 `smoke.js` lane (one fresh user, seconds) against the compose API on `:8080`. k6 thresholds (p95, error rate) fail the PR on breach. Heavy load-test lanes run nightly instead — see `nightly-loadtest.yml`.
-- **`build-push` job**: runs **only on `vX.Y.Z` tags** — builds and pushes the backend image to Docker Hub (`*DOCKERHUB_USERNAME*/lifetracker-backend`) tagged `X.Y.Z`, `X.Y` and `latest`, and uploads the per-domain JSON endpoint files from `backend/endpoints/` as an artifact.
-
-## `backend-rust-ci.yml`
-
-Optional validation for the complete Rust rewrite in `backend-rust/` (13
-domains, 95 `/api` operations); the Go API and `backend-ci.yml` remain the
-default release path. Rust stays optional: its three-run Go-vs-Rust performance
-comparison is published in [`performance-rust.md`](./performance-rust.md). The
-workflow is path-filtered
-(pushes and PRs) to `backend-rust/**`, the shared SQL migrations under
-`backend/internal/database/migrations/**`, `packages/shared/**`, the k6
-`loadtest/**` harness, `scripts/compare-backend-performance.sh`, the compose
-file and `Makefile`, so unrelated PRs do not spend Rust build minutes. It is
-not a required check on `main`.
+Rust API validation for `backend/` (Axum + SQLx + MongoDB, 13 domains, 95
+`/api` operations). Path-filtered on `backend/**`, `packages/shared/**`,
+`loadtest/**`, the compose file, `Makefile` and the workflow itself, so
+unrelated PRs do not spend Rust build minutes.
 
 - **`quality` job**: rustup stable with rustfmt + clippy, cached cargo
   registry/target, then `cargo fmt --check`, `cargo clippy --all-targets
   --locked -- -D warnings`, `cargo test --all-targets --locked` (hermetic —
-  the DB integration test skips itself; includes the 95-operation route
-  contract suite) and `cargo build --release --locked --bins`.
+  the DB integration tests skip themselves without the `TEST_*` variables) and
+  `cargo build --release --locked --bins`.
 - **`integration` job**: real Postgres 16 + Mongo 7 service containers with
   explicit non-secret CI credentials. It exports `TEST_POSTGRES_DSN`,
   `TEST_MONGO_URI` and `TEST_MONGO_DATABASE` (never repository `.env` files),
   then runs `cargo test --all-targets --locked -- --test-threads=1
   --nocapture` so the shared test databases are not raced. `src/testing.rs`
-  runs the shared SQL migrations and Mongo indexes; the job fails if the test
-  reports a skip instead of exercising the databases.
-- **`docker` job**: after `quality`, builds `backend-rust/Dockerfile` with the
-  repository root as context (the image needs the shared migrations) using
-  the same pinned Buildx/build-push actions and GHA layer cache as
-  `backend-ci.yml`. It does not push.
+  runs the SQL migrations from `backend/migrations/` and creates the Mongo
+  indexes; the job fails if the test reports a skip instead of exercising the
+  databases.
+- **`docker` job**: after `quality`, builds `backend/Dockerfile` with
+  `./backend` as context, using pinned Buildx and GHA layer cache. It does not
+  push (the backend image is not published by this workflow).
 
 ## `frontend-ci.yml`
 
@@ -61,7 +49,7 @@ not a required check on `main`.
 
 ## Repo automation
 
-- **`.github/dependabot.yml`** — weekly updates for npm (root workspaces), gomod (backend), docker and GitHub Actions, with grouped minor/patch bumps.
+- **`.github/dependabot.yml`** — weekly updates for npm (root workspaces), cargo (backend), docker and GitHub Actions, with grouped minor/patch bumps.
 - **`.github/CODEOWNERS`** — per-path code owners for review requests.
 
 ## `pr-title.yml`
@@ -70,11 +58,11 @@ not a required check on `main`.
 
 ## Merge ruleset (`main`)
 
-Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. Backend/front/mobile CI have **no paths filters on `pull_request`** because the ruleset blocks merges while any required context is unreported:
+Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. Frontend and mobile CI have **no paths filters on `pull_request`**; backend CI is path-filtered, so unrelated PRs do not report its checks:
 
 | Required check | Workflow |
 |---|---|
-| `test`, `api-perf-smoke` | backend-ci.yml |
+| `fmt · clippy · test · release`, `database integration (serial)` | backend-ci.yml |
 | `lint`, `build-export`, `e2e`, `shared-tests` | frontend-ci.yml |
 | `kotlin-build` | mobile-ci.yml |
 | `Conventional title` | pr-title.yml |
@@ -87,7 +75,7 @@ Releases are **PR-driven** (release-please):
 
 1. Every PR is squash-merged to `main`, so each PR title becomes one conventional commit. PR titles are validated by `pr-title.yml` (`feat:`, `fix:`, `chore:`, … — required).
 2. After each merge to `main`, release-please inspects commits since the last release and opens/updates a **release PR** (`chore(main): release X.Y.Z`) that bumps `package.json` (root, frontend, shared), mobile `app.json` and `CHANGELOG.md` in one commit.
-3. **Merging the release PR** creates the `vX.Y.Z` tag + GitHub Release, which triggers the Docker `build-push`/`build-and-push` jobs in both CI workflows. No other event builds images.
+3. **Merging the release PR** creates the `vX.Y.Z` tag + GitHub Release, which triggers the Docker `build-and-push` job in `frontend-ci.yml`. No other event builds images.
 4. Bump rules: `feat!`/`fix!`/`BREAKING CHANGE` → **major**, `feat` → **minor**, `fix`/`perf` → **patch**, other types → no release.
 5. Highest bump wins if several PRs merge before the release PR is merged (one version absorbs them all, `feat` beats `fix`).
 
@@ -97,12 +85,12 @@ The app version displayed in the web navbar is injected at build time from `fron
 
 ## Repository Secrets
 
-The workflows rely on Docker Hub credentials. Configure these in **Settings → Secrets and variables → Actions** of the `life-tracker` repository:
+The frontend workflows rely on Docker Hub credentials. Configure these in **Settings → Secrets and variables → Actions** of the `life-tracker` repository:
 
 | Secret | Required by | Purpose |
 |---|---|---|
-| `DOCKERHUB_USERNAME` | backend-ci.yml, frontend-ci.yml | Docker Hub account used in image names and for login |
-| `DOCKERHUB_TOKEN` | backend-ci.yml, frontend-ci.yml | Docker Hub access token for image push authentication |
+| `DOCKERHUB_USERNAME` | frontend-ci.yml | Docker Hub account used in image names and for login |
+| `DOCKERHUB_TOKEN` | frontend-ci.yml | Docker Hub access token for image push authentication |
 | `RELEASE_PAT` | release.yml | PAT used by release-please so created tags trigger the Docker build/push workflows (GITHUB_TOKEN-created tags never trigger other workflows) |
 
 > Note: secrets are per-repository and **do not** transfer from the old separate repos (`life-tracker-backend`, etc.). They must be added manually to this repo.

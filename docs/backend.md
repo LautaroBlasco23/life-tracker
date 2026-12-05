@@ -1,79 +1,88 @@
 # Life Tracker Backend
 
-Go (Gin) REST API for the Life Tracker platform: authentication, user profiles, habits & activities, reminders, finances, notes & note groups, time tracking, routines, social, screen time, and full-account data export/import.
+Rust (Axum) REST API for the Life Tracker platform: authentication, user profiles, habits & activities, reminders, finances, notes & note groups, time tracking, routines, social, screen time, and full-account data export/import.
 
 This doc covers the backend **logic only** — business rules and the HTTP API. For how the app is built, deployed, and run (container stack), see [architecture.md](./architecture.md) and [deployment-modes.md](./deployment-modes.md). For run commands, see [getting-started.md](./getting-started.md). For the data model (what is stored and how it relates), see [data-schemas.md](./data-schemas.md).
 
-## Rust rewrite (backend of the fast lane)
+## Stack and tooling
 
-[`backend-rust/`](../backend-rust/) is a complete functional port of this API: all 13 domains and 95 `/api` operations, the shared SQL migrations and the same k6 workloads. A route contract suite compares the merged Rust OpenAPI surface against the Go route registrations in both directions. **`make dev` runs the Rust API**; the container modes (`dev-container`, `dev-full`) and every deploy script still build the Go service documented below. The three-run Go-vs-Rust performance comparison is published in [`performance-rust.md`](./performance-rust.md).
-
-Rust tooling:
+The API is a single Axum application over SQLx (PostgreSQL) and the MongoDB
+driver, with 13 domains and 95 `/api` operations (5 public, 90 protected). It
+preserves the original Go service's middleware order, JWT flow, error envelopes,
+S3/Secrets Manager adapters, Prometheus metrics and migration runner; the
+historical Go-vs-Rust comparison is published in
+[`performance-rust.md`](./performance-rust.md).
 
 | Command | What it does |
 |---|---|
-| `make dev` | fast lane: Rust API on `:8080` + `next dev` on `:3000` + compose databases |
-| `make backend-rust-check` | `cargo fmt --check` + `cargo clippy --all-targets --locked -- -D warnings` |
-| `make test-backend-rust` | `cargo test --all-targets` (DB tests skip without `TEST_POSTGRES_DSN`/`TEST_MONGO_URI`) |
-| `make backend-rust-build` | `cargo build --release --locked --bins` |
-| `make backend-rust-dev` | run the Rust API alone on `:8080` against the dev databases (no frontend) |
-| `docker compose --profile rust up -d --build api-rust` | optional Rust API container on `:8081` (metrics `:9092`), sharing the Go stack's databases |
-| `scripts/compare-backend-performance.sh` | Go-vs-Rust benchmark harness (results: [`performance-rust.md`](./performance-rust.md)) |
+| `make dev` | fast lane: API on `:8080` + `next dev` on `:3000` + compose databases |
+| `make code-check` | `cargo fmt --all -- --check` + `cargo clippy --all-targets --locked -- -D warnings` |
+| `make test-backend` | `cargo test --all-targets --locked` against the compose test DBs (DB suites skip without the `TEST_*` variables) |
+| `make backend-build` | `cargo build --release --locked --bins` |
+| `make backend-dev` | run the API alone on `:8080` against the dev databases (no frontend) |
 
-See [`backend-rust/README.md`](../backend-rust/README.md) for configuration, migration compatibility, testing and known differences, and [`performance-rust.md`](./performance-rust.md) for the Go-vs-Rust harness, the completed three-run results and how to run the web app against the Rust API.
+See [`backend/README.md`](../backend/README.md) for configuration, migration
+compatibility, testing and known differences.
 
 ---
 
 ## Architecture
 
-Domain-driven structure: each domain is self-contained with its own controller, service, repository, model, DTOs, and routes. The HTTP layer (controller) depends on the business layer (service), which depends on the data layer (repository). Models map to storage: **GORM structs for PostgreSQL** and **BSON structs for MongoDB**.
+Domain-driven structure: each domain is self-contained with its own HTTP handlers, service, repository, models and DTOs. The HTTP layer depends on the business layer (service), which depends on the data layer (repository). Models map to storage: **SQLx rows for PostgreSQL** and **BSON documents for MongoDB**.
 
 ```
-internal/
-├── domain/{domain}/
-│   ├── controller/   ← HTTP handlers (parse requests, map DTOs)
-│   ├── service/      ← business logic
-│   ├── repository/   ← data access (GORM / mongo-driver)
-│   ├── model/        ← DB structs + domain enums
-│   ├── dto/          ← request/response types
-│   └── routes/       ← route registration
-├── config/           ← env-based configuration
-├── database/         ← connections + versioned SQL migrations
-├── infrastructure/   ← cross-cutting: image storage (S3), secrets (incl. AWS Secrets
-│                        Manager for the prod JWT secret), pagination, monitoring
-└── middleware/       ← JWT auth, CORS, timezone, rate limiting, body limits,
-                        security headers, recovery, request ID, request logging, metrics
+src/
+├── main.rs             server/Lambda entrypoint
+├── bin/migrate.rs      migration CLI (up/down/version/force)
+├── config.rs           env contract + validation
+├── auth/               claims, JWT signing/verification, AuthUser extractor
+├── database/           PostgreSQL pool, MongoDB client/indexes, migrator
+├── middleware/         request ID, logger, recovery, headers, CORS,
+│                       timezone, Prometheus, JWT, rate limiter
+├── infrastructure/     AWS config, S3 image store, secrets, metrics,
+│                       JSON logging, pagination
+├── server/             AppState, DomainRoutes, health, OpenAPI, router
+├── domains/            the 13 domain modules
+└── testing.rs          integration-test helpers (TEST_* env vars)
 ```
+
+`src/domains/<name>/` keeps the familiar layering (controller/handlers, service,
+repository, model, dto) and exposes one `routes() -> DomainRoutes` entry point.
+`DomainRoutes` separates `public` and `protected` routers plus an optional
+OpenAPI fragment; the central server merges them and applies the JWT middleware
+once to every protected route.
 
 **Storage split**
 
 | Storage | Domains | Why |
 |---|---|---|
-| PostgreSQL (GORM) | auth (+ refresh tokens), user, activity, reminder, note, note-group, time, routine, social | Relational, relational queries (follows, subscriptions, ownership) |
+| PostgreSQL (SQLx) | auth (+ refresh tokens), user, activity, reminder, note, note-group, time, routine, social | Relational, relational queries (follows, subscriptions, ownership) |
 | MongoDB (mongo-driver) | activity records, finance (transactions/payments) | Document data, write-heavy time-series-like records |
 
-Migrations are versioned SQL files under `internal/database/migrations/` (naming convention `{6-digit-number}_{description}.{up|down}.sql`).
+Migrations are versioned SQL files under `backend/migrations/` (naming
+convention `{6-digit-number}_{description}.{up|down}.sql`), golang-migrate
+compatible and auto-run on start.
 
 ---
 
 ## Tech Stack
 
-- **Go** (Gin HTTP framework)
-- **GORM** — PostgreSQL ORM
-- **mongo-driver** — MongoDB client
-- **JWT** — access & refresh token auth
+- **Rust** (Axum HTTP framework)
+- **SQLx** — PostgreSQL access
+- **mongodb** driver — MongoDB client
+- **jsonwebtoken** — access & refresh token auth
 - **bcrypt** — password hashing
-- **godotenv** — env file loading
-- **golang-migrate** — embedded versioned SQL migrations (run on every API start)
-- **excelize** — Excel export/import (`data` domain)
-- **AWS SDK** — S3 image storage + Secrets Manager (prod JWT secret; LocalStack emulator in dev via `AWS_ENDPOINT_URL`)
-- **prometheus client_golang** — `/metrics`
+- **dotenvy** — `.env` / `.env.test` discovery walk
+- **golang-migrate-compatible runner** — versioned SQL migrations (run on every API start; the `life-tracker-migrate` CLI adds down/force)
+- **rust_xlsxwriter / calamine** — Excel export/import (`data` domain)
+- **AWS SDK** — S3 image storage + Secrets Manager (prod JWT secret; local emulator in dev via `AWS_ENDPOINT_URL`)
+- **prometheus** — `/metrics`
 
 ---
 
 ## Domain Modules
 
-Each domain below shows its main resource as JSON — one representative request + response. The examples are illustrative (optional fields may be omitted); the full shapes live in the domain DTOs (`internal/domain/<domain>/dto/`), and the data model is documented in [data-schemas.md](./data-schemas.md).
+Each domain below shows its main resource as JSON — one representative request + response. The examples are illustrative (optional fields may be omitted); the full shapes live in the domain DTOs (`src/domains/<domain>/dto.rs`), and the data model is documented in [data-schemas.md](./data-schemas.md).
 
 ### Auth — `domain/auth`
 
@@ -511,15 +520,15 @@ Public profile view (`GET /users/:username/profile`) — content is only populat
 
 **Logic**
 - **Follow system** — request/accept flow: follow creates a `pending` request (or `accepted` if the target profile is public), the owner accepts/rejects, and followers/following lists are paginated.
-- **Visibility** — `visibility.go` enforces profile/content privacy: private content is only visible to the owner or accepted followers.
+- **Visibility** — the `visibility` module enforces profile/content privacy: private content is only visible to the owner or accepted followers.
 - **Subscriptions** — subscribe to another user's public activity or routine; the subscription clones the source into the subscriber's space (`clonedId`).
 
 ### Data — `domain/data`
 
-Full-account backup: **Excel export/import** of the user's data (excelize), reading from PostgreSQL + MongoDB collections.
+Full-account backup: **Excel export/import** of the user's data (rust_xlsxwriter / calamine), reading from PostgreSQL + MongoDB collections.
 
 - `GET /users/me/data/export` — produces an Excel workbook of all the user's records.
-- `POST /users/me/data/import` — imports an uploaded workbook (body capped by `MaxBodyBytes` config, ~32 MB).
+- `POST /users/me/data/import` — imports an uploaded workbook (body capped by the `MAX_BODY_BYTES` config, ~40 MB).
 
 Consumed by both clients via the shared `data-service` (`packages/shared/src/services/`).
 
@@ -725,10 +734,10 @@ All routes are mounted under the `/api` prefix. "Public" routes need no token; "
 | GET | /health | Service health incl. PostgreSQL + MongoDB status |
 | GET | /metrics | Prometheus metrics |
 
-Postman collections for a subset of domains (activities, authentication, finances, health, routines, users) are available in `../backend/postman/`. CI uploads plain per-domain JSON endpoint files from `backend/endpoints/` as an artifact instead (see [ci-cd.md](./ci-cd.md)).
+The live spec is served at `/openapi.json` and Swagger UI at `/swagger-ui` (outside `/api`, unauthenticated); the spec is built from `domains::all()` at startup.
 
 ---
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see `backend/Cargo.toml`.
