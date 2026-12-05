@@ -5,6 +5,7 @@
 //! Pure recurrence tests run everywhere.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -30,25 +31,21 @@ use life_tracker_backend::testing;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-static POOL: OnceCell<Option<PgPool>> = OnceCell::const_new();
 static DB_LOCK: Mutex<()> = Mutex::const_new(());
 
-async fn pool() -> Option<&'static PgPool> {
-    POOL.get_or_init(|| async {
-        let dsn = testing::test_postgres_dsn()?;
-        let pool = PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&dsn)
-            .await
-            .ok()?;
-        migrations::run(&pool).await.ok()?;
-        Some(pool)
-    })
-    .await
-    .as_ref()
+async fn test_pool() -> Option<PgPool> {
+    let dsn = testing::test_postgres_dsn()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&dsn)
+        .await
+        .ok()?;
+    migrations::run(&pool).await.ok()?;
+    Some(pool)
 }
 
 async fn reset(pool: &PgPool) {
@@ -204,12 +201,12 @@ fn weekly_request(start: DateTime<Utc>, until: DateTime<Utc>) -> CreateCalendarE
 
 #[tokio::test]
 async fn http_crud_and_envelopes() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
 
     let app = test_app(pool.clone(), 1).await;
 
@@ -283,12 +280,12 @@ async fn http_crud_and_envelopes() {
 
 #[tokio::test]
 async fn http_validation_and_errors() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     // Malformed JSON.
@@ -361,12 +358,12 @@ async fn http_validation_and_errors() {
 
 #[tokio::test]
 async fn http_range_returns_only_overlapping_events() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     for (title, start, end) in [
@@ -409,12 +406,12 @@ async fn http_range_returns_only_overlapping_events() {
 
 #[tokio::test]
 async fn ownership_is_enforced() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
 
     let owner = test_app(pool.clone(), 10).await;
     let foreign = test_app(pool.clone(), 11).await;
@@ -485,12 +482,12 @@ async fn ownership_is_enforced() {
 
 #[tokio::test]
 async fn weekly_recurrence_materializes_every_occurrence() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let (status, created) = call(
@@ -526,17 +523,17 @@ async fn weekly_recurrence_materializes_every_occurrence() {
 
 #[tokio::test]
 async fn recurrence_until_boundary_is_inclusive() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
 
     let start = monday();
     let third = start + TimeDelta::days(14);
 
-    let svc = service(pool);
+    let svc = service(&pool);
     let inclusive = weekly_request(start, third);
     let created = svc.create_event(81, &inclusive, Tz::UTC).await.unwrap();
     assert!(created.series_id.is_some());
@@ -551,12 +548,12 @@ async fn recurrence_until_boundary_is_inclusive() {
 
 #[tokio::test]
 async fn recurrence_cap_rejects_the_whole_series() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     // 100 occurrences fit in the cap.
@@ -596,13 +593,13 @@ async fn recurrence_cap_rejects_the_whole_series() {
 
 #[tokio::test]
 async fn recurrence_validation_messages() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
-    let svc = service(pool);
+    reset(&pool).await;
+    let svc = service(&pool);
     let start = monday();
 
     let cases = [
@@ -678,13 +675,13 @@ async fn recurrence_validation_messages() {
 
 #[tokio::test]
 async fn multi_weekday_series_echoes_normalized_days() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
-    let svc = service(pool);
+    reset(&pool).await;
+    let svc = service(&pool);
 
     let start = monday();
     let until = start + TimeDelta::days(27);
@@ -713,12 +710,12 @@ async fn multi_weekday_series_echoes_normalized_days() {
 
 #[tokio::test]
 async fn series_update_and_delete_scopes() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let (status, created) = call(
@@ -807,12 +804,12 @@ async fn series_update_and_delete_scopes() {
 
 #[tokio::test]
 async fn invalid_delete_scope_is_rejected() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let (_, created) = call(
@@ -853,13 +850,13 @@ async fn invalid_delete_scope_is_rejected() {
 
 #[tokio::test]
 async fn series_scope_on_a_single_event_behaves_like_an_occurrence() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
-    let svc = service(pool);
+    reset(&pool).await;
+    let svc = service(&pool);
 
     let req = CreateCalendarEventRequest {
         title: "single".into(),
@@ -888,12 +885,12 @@ async fn series_scope_on_a_single_event_behaves_like_an_occurrence() {
 
 #[tokio::test]
 async fn recurrence_keeps_local_time_across_dst() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
     let tz: Tz = "America/New_York".parse().unwrap();
 
@@ -956,15 +953,15 @@ async fn pure_recurrence_rejects_empty_explicit_weekday_window() {
 
 #[tokio::test]
 async fn repository_series_queries_are_ordered_and_scoped() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping calendar test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
 
     let start = monday();
-    let svc = service(pool);
+    let svc = service(&pool);
     let created = svc
         .create_event(
             40,

@@ -4,6 +4,7 @@
 //! serialize on a process-wide lock because they share `reminders`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -22,25 +23,21 @@ use life_tracker_backend::testing;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-static POOL: OnceCell<Option<PgPool>> = OnceCell::const_new();
 static DB_LOCK: Mutex<()> = Mutex::const_new(());
 
-async fn pool() -> Option<&'static PgPool> {
-    POOL.get_or_init(|| async {
-        let dsn = testing::test_postgres_dsn()?;
-        let pool = PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&dsn)
-            .await
-            .ok()?;
-        migrations::run(&pool).await.ok()?;
-        Some(pool)
-    })
-    .await
-    .as_ref()
+async fn test_pool() -> Option<PgPool> {
+    let dsn = testing::test_postgres_dsn()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&dsn)
+        .await
+        .ok()?;
+    migrations::run(&pool).await.ok()?;
+    Some(pool)
 }
 
 async fn reset(pool: &PgPool) {
@@ -161,12 +158,12 @@ async fn create_reminder(app: &Router, title: &str, due_at: DateTime<Utc>) -> i6
 
 #[tokio::test]
 async fn create_sets_defaults_and_accepts_explicit_fields() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let due_at = Utc::now() + TimeDelta::hours(48);
@@ -209,12 +206,12 @@ async fn create_sets_defaults_and_accepts_explicit_fields() {
 
 #[tokio::test]
 async fn create_validation_and_window_rules() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     assert_eq!(
@@ -279,12 +276,12 @@ async fn create_validation_and_window_rules() {
 
 #[tokio::test]
 async fn list_and_fetch_enforce_ownership() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
 
     let owner = test_app(pool.clone(), 1).await;
     let foreign = test_app(pool.clone(), 2).await;
@@ -320,12 +317,12 @@ async fn list_and_fetch_enforce_ownership() {
 
 #[tokio::test]
 async fn update_applies_partial_fields_and_validates_window() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let due_at = Utc::now() + TimeDelta::hours(48);
@@ -393,12 +390,12 @@ async fn update_applies_partial_fields_and_validates_window() {
 
 #[tokio::test]
 async fn delete_removes_the_reminder() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let id = create_reminder(&app, "doomed", Utc::now() + TimeDelta::hours(48)).await;
@@ -423,12 +420,12 @@ async fn delete_removes_the_reminder() {
 
 #[tokio::test]
 async fn complete_and_revert_round_trip() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let id = create_reminder(&app, "task", Utc::now() + TimeDelta::hours(48)).await;
@@ -483,12 +480,12 @@ async fn complete_and_revert_round_trip() {
 
 #[tokio::test]
 async fn locked_reminder_cannot_be_completed() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     let due_at = Utc::now() + TimeDelta::hours(48);
@@ -519,12 +516,12 @@ async fn locked_reminder_cannot_be_completed() {
 
 #[tokio::test]
 async fn completion_endpoints_validate_ids() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = test_pool().await else {
         eprintln!("skipping reminder test: TEST_POSTGRES_DSN is not set");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    reset(pool).await;
+    reset(&pool).await;
     let app = test_app(pool.clone(), 1).await;
 
     for (method, uri) in [
