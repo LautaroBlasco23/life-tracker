@@ -485,10 +485,7 @@ private fun RecordsTab(
                     ) {
                         TimePeriod.entries.forEach { period ->
                             val selected = state.period == period
-                            Text(
-                                text = I18n.t("time.${period.key}"),
-                                fontSize = 14.sp,
-                                color = if (selected) colors.primaryForeground else colors.textMuted,
+                            Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .then(
@@ -510,10 +507,17 @@ private fun RecordsTab(
                                         indication = null,
                                         onClick = { onPeriodChange(period) },
                                     )
-                                    .padding(horizontal = 12.dp)
                                     // 44dp touch-target token (labels are long in es).
-                                    .heightIn(min = 44.dp),
-                            )
+                                    .height(44.dp)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = I18n.t("time.${period.key}"),
+                                    fontSize = 14.sp,
+                                    color = if (selected) colors.primaryForeground else colors.textMuted,
+                                )
+                            }
                         }
                     }
                     FilterIconButton(
@@ -723,7 +727,7 @@ private fun FilterIconButton(badgeCount: Int, onClick: () -> Unit) {
         Icon(
             imageVector = TimeIcons.Filter,
             contentDescription = I18n.t("common.filters"),
-            tint = colors.primary,
+            tint = if (badgeCount > 0) colors.primary else colors.textMuted,
             modifier = Modifier.size(20.dp),
         )
         if (badgeCount > 0) {

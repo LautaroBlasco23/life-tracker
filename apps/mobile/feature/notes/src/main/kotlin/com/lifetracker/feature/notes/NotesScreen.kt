@@ -84,12 +84,14 @@ import com.lifetracker.core.designsystem.LbButton
 import com.lifetracker.core.designsystem.LbButtonVariant
 import com.lifetracker.core.designsystem.LbDeleteConfirm
 import com.lifetracker.core.designsystem.LbModalSheet
+import com.lifetracker.core.designsystem.LbSegmentedTabs
 import com.lifetracker.core.designsystem.LbTextField
 import com.lifetracker.core.designsystem.LocalAppColors
 import com.lifetracker.core.designsystem.LocalToast
 import com.lifetracker.core.i18n.I18n
 import com.lifetracker.core.network.model.NoteGroupResponse
 import com.lifetracker.core.network.model.NoteResponse
+import com.lifetracker.core.network.model.StickyNoteResponse
 import com.lifetracker.domain.notes.NotesRepository
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableCollectionItemScope
@@ -119,6 +121,9 @@ fun NotesScreen(
     val scope = rememberCoroutineScope()
     val colors = LocalAppColors.current
 
+    // 0 = Notes, 1 = Sticky Notes (in-page segmented tabs, mirrors Time).
+    var section by rememberSaveable { mutableIntStateOf(0) }
+
     // ---- RN notes.tsx useState family ----
     var collapsed by remember { mutableStateOf(emptySet<Int>()) }
     var menuGroupId by remember { mutableStateOf<Int?>(null) }
@@ -146,6 +151,14 @@ fun NotesScreen(
     var isGroupSaving by remember { mutableStateOf(false) }
     var groupToDelete by remember { mutableStateOf<NoteGroupResponse?>(null) }
 
+    // Sticky-notes form + delete confirmation state.
+    var showStickyForm by rememberSaveable { mutableStateOf(false) }
+    var stickyEditing by remember { mutableStateOf<StickyNoteResponse?>(null) }
+    var stickyTitle by remember { mutableStateOf("") }
+    var stickyDescription by remember { mutableStateOf("") }
+    var stickySaving by remember { mutableStateOf(false) }
+    var stickyToDelete by remember { mutableStateOf<StickyNoteResponse?>(null) }
+
     // ---- focus effect + async feedback ----
     LaunchedEffect(Unit) { viewModel.load() }
     LaunchedEffect(Unit) {
@@ -157,8 +170,15 @@ fun NotesScreen(
                     toast.show(toastText(t("failedToLoad"), event.error), isError = true)
                 is NotesEvent.ReorderFailed ->
                     toast.show(toastText(I18n.t("common.error"), event.error), isError = true)
+                is NotesEvent.StickyNotesLoadFailed ->
+                    toast.show(toastText(I18n.t("stickyNotes.failedToLoad"), event.error), isError = true)
             }
         }
+    }
+
+    // Sticky notes load lazily on first visit to their tab.
+    LaunchedEffect(section) {
+        if (section == 1) viewModel.loadStickyNotes()
     }
 
     // App backgrounding is the mobile `beforeunload` analog: flush any
@@ -374,6 +394,64 @@ fun NotesScreen(
         }
     }
 
+    // ---- sticky notes helpers ----
+
+    fun openCreateSticky() {
+        stickyEditing = null
+        stickyTitle = ""
+        stickyDescription = ""
+        showStickyForm = true
+    }
+
+    fun openEditSticky(note: StickyNoteResponse) {
+        stickyEditing = note
+        stickyTitle = note.title
+        stickyDescription = note.description
+        showStickyForm = true
+    }
+
+    fun handleStickySubmit() {
+        scope.launch {
+            val trimmedTitle = stickyTitle.trim()
+            val trimmedDescription = stickyDescription.trim()
+            if (trimmedTitle.isBlank() && trimmedDescription.isBlank()) {
+                showStickyForm = false
+                return@launch
+            }
+            stickySaving = true
+            val id = stickyEditing?.id
+            val error = viewModel.saveStickyNote(id, trimmedTitle, trimmedDescription)
+            stickySaving = false
+            if (error == null) {
+                showStickyForm = false
+                stickyEditing = null
+                stickyTitle = ""
+                stickyDescription = ""
+            } else {
+                toast.show(
+                    toastText(
+                        if (id != null) I18n.t("stickyNotes.failedToUpdate") else I18n.t("stickyNotes.failedToCreate"),
+                        error,
+                    ),
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun confirmDeleteSticky() {
+        val note = stickyToDelete ?: return
+        scope.launch {
+            val error = viewModel.deleteStickyNote(note)
+            if (error == null) {
+                stickyToDelete = null
+                toast.show(I18n.t("stickyNotes.deleted"))
+            } else {
+                toast.show(toastText(I18n.t("stickyNotes.failedToDelete"), error), isError = true)
+            }
+        }
+    }
+
     // ---- drag & drop ----
 
     val rows = remember(state.notes, state.groups, state.query, collapsed) {
@@ -421,11 +499,27 @@ fun NotesScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             AppHeader(title = "LifeTracker", onProfile = { onNavigate("profile") })
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = lazyListState,
-                contentPadding = PaddingValues(bottom = 96.dp),
-            ) {
+            Text(
+                text = t("title"),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.foreground,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Spacer(Modifier.height(16.dp))
+            LbSegmentedTabs(
+                items = listOf(t("tabNotes"), t("tabSticky")),
+                selectedIndex = section,
+                onSelect = { section = it },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            if (section == 0) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = lazyListState,
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                ) {
                 // ===================== RN ListHeaderComponent =====================
                 item(key = "header") {
                     ListHeader(
@@ -484,10 +578,19 @@ fun NotesScreen(
                         }
                     }
                 }
+                }
+            } else {
+                StickyNotesTab(
+                    notes = state.stickyNotes,
+                    isLoading = state.isStickyLoading,
+                    onOpen = ::openEditSticky,
+                    onDelete = { stickyToDelete = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 
-        // ---- FAB (opens the note editor) ----
+        // ---- FAB (section-aware: new note / new sticky note) ----
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -498,7 +601,7 @@ fun NotesScreen(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = ::openCreate,
+                    onClick = { if (section == 0) openCreate() else openCreateSticky() },
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -582,6 +685,48 @@ fun NotesScreen(
         }
     }
 
+    // ---- sticky note create / edit modal ----
+    LbModalSheet(
+        visible = showStickyForm,
+        onDismiss = { showStickyForm = false },
+        title = if (stickyEditing != null) t("editNote") else I18n.t("stickyNotes.newNote"),
+    ) {
+        LbTextField(
+            value = stickyTitle,
+            onValueChange = { stickyTitle = it },
+            label = I18n.t("stickyNotes.titlePlaceholder"),
+            singleLine = true,
+        )
+        LbTextField(
+            value = stickyDescription,
+            onValueChange = { stickyDescription = it },
+            label = I18n.t("stickyNotes.descriptionPlaceholder"),
+            singleLine = false,
+            boxHeight = 120.dp,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+        ) {
+            LbButton(
+                text = I18n.t("common.cancel"),
+                onClick = { showStickyForm = false },
+                variant = LbButtonVariant.SECONDARY,
+                enabled = !stickySaving,
+                modifier = Modifier.weight(1f),
+            )
+            LbButton(
+                text = I18n.t("stickyNotes.save"),
+                onClick = ::handleStickySubmit,
+                loading = stickySaving,
+                enabled = !stickySaving &&
+                    (stickyTitle.isNotBlank() || stickyDescription.isNotBlank()),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
     // ---- delete confirmations (RN DeleteModal × 2) ----
     LbDeleteConfirm(
         visible = noteToDelete != null,
@@ -602,6 +747,16 @@ fun NotesScreen(
                 "\n\n" + t("deleteGroupConfirmMessage"),
         deleteLabel = t("deleteGroup"),
         onConfirm = ::confirmDeleteGroup,
+    )
+    val stickyName = stickyToDelete?.let { it.title.ifBlank { it.description } }.orEmpty()
+    LbDeleteConfirm(
+        visible = stickyToDelete != null,
+        name = stickyName,
+        onDismiss = { stickyToDelete = null },
+        title = I18n.t("stickyNotes.delete"),
+        message = "${I18n.t("stickyNotes.delete")} \"$stickyName\"?",
+        deleteLabel = I18n.t("stickyNotes.delete"),
+        onConfirm = ::confirmDeleteSticky,
     )
 }
 
@@ -624,13 +779,6 @@ private fun ListHeader(
 ) {
     val colors = LocalAppColors.current
     Column(modifier = Modifier.padding(16.dp)) {
-        Text(
-            t("title"),
-            fontSize = 24.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.foreground,
-        )
-        Spacer(Modifier.height(12.dp))
         LbButton(
             text = t("addGroup"),
             onClick = onAddGroup,
