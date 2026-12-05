@@ -1,7 +1,7 @@
 # AGENTS.md — Life Tracker
 
 Monorepo for a personal life-tracking app: web frontend, native Android
-(Kotlin/Compose) mobile app, Go backend API, shared packages, and deployment.
+(Kotlin/Compose) mobile app, Rust backend API, shared packages, and deployment.
 
 ## Repository layout
 
@@ -11,9 +11,14 @@ Monorepo for a personal life-tracking app: web frontend, native Android
   `android-app/:app` + `core/*` + `domain` + `feature/*`). Retrofit/OkHttp API layer,
   refresh-on-401 authenticator, EncryptedSharedPreferences tokens, DataStore settings,
   Warm-Minimalism tokens in `core/designsystem` (mirror of shared theme-colors).
-- `backend/` — Go API (Gin + GORM + MongoDB, JWT). Domain-driven:
-  `internal/domain/<name>/{controller,service,repository,model,dto,routes}`.
-  Has its own `CLAUDE.md` — read it for backend work.
+- `backend/` — Rust API (Axum + SQLx + MongoDB, JWT). Domain-driven:
+  `src/domains/<name>/` with controller/handlers, service, repository, model,
+  dto. 13 domains, 95 routes. Migrations live in `backend/migrations/`
+  (golang-migrate compatible, auto-run on start). Monitoring configs live at
+  `docker/monitoring/`. The completed Go-vs-Rust comparison is in
+  `docs/performance-rust.md`.
+- The old Go backend and the Go-vs-Rust comparison tooling are preserved in the
+  sibling `go-rust-comparison` worktree (branch `go-rust-comparison`).
 - `packages/shared/` — code shared by web + mobile: `services/`, `types/`, `lib/`
   (incl. `theme-colors.ts`, `activity-templates.ts`), i18n (`messages/{en,es}.json`,
   `language-context.tsx`). No build step; consumed from source.
@@ -46,8 +51,7 @@ Monorepo for a personal life-tracking app: web frontend, native Android
   reuse rules (shadcn on web, `apps/mobile/components/ui` on mobile), and the
   baseline visual look.
 - Feature-specific context: [`docs/frontend.md`](docs/frontend.md),
-  [`docs/mobile.md`](docs/mobile.md), [`docs/backend.md`](docs/backend.md),
-  [`backend/CLAUDE.md`](backend/CLAUDE.md).
+  [`docs/mobile.md`](docs/mobile.md), [`docs/backend.md`](docs/backend.md).
 - Run modes (`make dev` / `dev-container` / `dev-full` — one at
   a time, `make stop` between switches): [`docs/getting-started.md`](docs/getting-started.md),
   [`docs/deployment-modes.md`](docs/deployment-modes.md).
@@ -56,7 +60,7 @@ Monorepo for a personal life-tracking app: web frontend, native Android
 
 - Root Makefile is the entry point: `make dev`, `make stop`, `make test`
   (all unit suites — backend, shared, web, mobile; full list via `make tests`),
-  `make code-check` (gofumpt + golangci-lint), `make mobile` / `mobile-rebuild`,
+  `make code-check` (cargo fmt + clippy), `make mobile` / `mobile-rebuild`,
   `make setup` (copies `.env.example` → `.env`).
 - `frontend/`: `npm run dev`, `lint`, `type-check`, `format` (Prettier — CI gate).
 - `apps/mobile/`: `npm run start`, `type-check`, `export:android`.
@@ -72,8 +76,7 @@ Monorepo for a personal life-tracking app: web frontend, native Android
   computes versions/changelog from them; a PR-title workflow enforces the
   format).
 - Backend schema changes: add versioned SQL migration pairs in
-  `backend/internal/database/migrations/` (auto-run on start); GORM is
-  ORM-only — no AutoMigrate.
+  `backend/migrations/` (auto-run on start; golang-migrate compatible).
 - Theme tokens: edit `theme-colors.ts` once; keep `apps/mobile/tailwind.config.js`
   and web CSS vars in sync (see `styles.md`).
 

@@ -1,0 +1,13 @@
+# Kept in sync with backend/Dockerfile.dockerignore, which BuildKit uses
+# when the build context is the backend directory (see backend/Dockerfile).
+#
+# Patterns are relative to the build context (backend/), so the Rust crate's
+# target/ directory is matched at the top level.
+
+**/.git
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/out
+target

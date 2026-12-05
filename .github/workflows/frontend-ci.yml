@@ -314,7 +314,7 @@ jobs:
       # serves, regardless of how the runner's dockerd publishes ports.
       - name: Wait for API health
         run: |
-          docker run --rm --network infra_golang_api_network alpine sh -c '
+          docker run --rm --network infra_lifetracker_network alpine sh -c '
             for i in $(seq 1 30); do
               wget -q -O /dev/null http://api:8080/health && exit 0
               sleep 2
@@ -369,11 +369,11 @@ jobs:
         if: failure()
         run: |
           docker ps -a
-          docker inspect -f '{{.Name}} restarts={{.RestartCount}} status={{.State.Status}}' golang_api_server lifetracker-web || true
-          docker logs golang_api_server --tail 100 || true
+          docker inspect -f '{{.Name}} restarts={{.RestartCount}} status={{.State.Status}}' lifetracker_api lifetracker-web || true
+          docker logs lifetracker_api --tail 100 || true
           docker logs lifetracker-web --tail 50 || true
-          docker logs golang_api_aws_emulator --tail 50 || true
-          docker inspect -f 'aws-emulator: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' golang_api_aws_emulator || true
+          docker logs lifetracker_aws_emulator --tail 50 || true
+          docker inspect -f 'aws-emulator: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' lifetracker_aws_emulator || true
           sudo dmesg | grep -iE "apparmor|audit|denied|oom" | tail -30 || true
 
       - name: Upload Playwright report
