@@ -3,7 +3,13 @@ name: Backend CI
 # Backend validation for the Rust API (backend/): formatting, clippy, unit and
 # database-backed tests, plus a Docker image build.
 #
-# Path-filtered on purpose: unrelated PRs do not spend Rust build minutes.
+# Path scoping is done with a detect job + job-level `if:` conditions instead of
+# pull_request path filters: the main-branch ruleset requires these checks on
+# every PR, and a path-filtered workflow never reports its checks — they stay
+# "Pending" and block the merge. A skipped job instead reports a "skipped" check
+# run, which satisfies a required check. So this workflow always runs on PRs and
+# the jobs short-circuit when the PR cannot affect the backend (saving Rust
+# build minutes without ever leaving a required check unreported).
 
 on:
   push:
@@ -17,13 +23,6 @@ on:
       - ".github/workflows/backend-ci.yml"
   pull_request:
     branches: ["main"]
-    paths:
-      - "backend/**"
-      - "packages/shared/**"
-      - "loadtest/**"
-      - "docker-compose.yml"
-      - "Makefile"
-      - ".github/workflows/backend-ci.yml"
   merge_group:
     types: [checks_requested]
     branches: ["main"]
@@ -38,8 +37,38 @@ env:
   MIGRATIONS_DIR: ${{ github.workspace }}/backend/migrations
 
 jobs:
+  # Path scoping: report every required check on every PR while only building
+  # what the PR can affect. See the header comment for why this is a detect job
+  # instead of a pull_request path filter.
+  changes:
+    name: Detect affected paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        # Only PRs need the diff; push/merge_group/dispatch always run the jobs.
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            backend:
+              - "backend/**"
+              - "packages/shared/**"
+              - "loadtest/**"
+              - "docker-compose.yml"
+              - "Makefile"
+              - ".github/workflows/backend-ci.yml"
+
   quality:
     name: fmt · clippy · test · release
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -83,6 +112,8 @@ jobs:
 
   integration:
     name: database integration (serial)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -163,7 +194,8 @@ jobs:
 
   docker:
     name: Docker image build
-    needs: quality
+    needs: [changes, quality]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
 
     steps:

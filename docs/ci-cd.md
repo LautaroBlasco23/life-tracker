@@ -5,9 +5,13 @@ GitHub Actions workflows live in `.github/workflows/` at the **repository root**
 ## `backend-ci.yml`
 
 Rust API validation for `backend/` (Axum + SQLx + MongoDB, 13 domains, 95
-`/api` operations). Path-filtered on `backend/**`, `packages/shared/**`,
-`loadtest/**`, the compose file, `Makefile` and the workflow itself, so
-unrelated PRs do not spend Rust build minutes.
+`/api` operations). Scoped to `backend/**`, `packages/shared/**`, `loadtest/**`,
+the compose file, `Makefile` and the workflow itself via a `changes` detect job
+that gates the heavy jobs, so unrelated PRs do not spend Rust build minutes.
+The workflow itself **always runs on PRs**: a path-filtered workflow never
+reports its checks, which stay "Pending" and block the merge (see the Merge
+ruleset), whereas a job skipped by `if:` reports a "skipped" check run that
+satisfies a required check.
 
 - **`quality` job**: rustup stable with rustfmt + clippy, cached cargo
   registry/target, then `cargo fmt --check`, `cargo clippy --all-targets
@@ -58,11 +62,11 @@ unrelated PRs do not spend Rust build minutes.
 
 ## Merge ruleset (`main`)
 
-Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. Frontend and mobile CI have **no paths filters on `pull_request`**; backend CI is path-filtered, so unrelated PRs do not report its checks:
+Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. Frontend, mobile and backend CI have **no paths filters on `pull_request`**; path scoping is done inside each workflow with conditionals/skipped jobs, so every required check reports on every PR (a skipped check satisfies the requirement, a never-triggered one would not):
 
 | Required check | Workflow |
 |---|---|
-| `fmt · clippy · test · release`, `database integration (serial)` | backend-ci.yml |
+| `fmt · clippy · test · release`, `database integration (serial)`, `Docker image build` | backend-ci.yml |
 | `lint`, `build-export`, `e2e`, `shared-tests` | frontend-ci.yml |
 | `kotlin-build` | mobile-ci.yml |
 | `Conventional title` | pr-title.yml |
