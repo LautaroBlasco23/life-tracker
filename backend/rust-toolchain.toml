@@ -1,0 +1,5 @@
+# Toolchain pin: CI and local dev must build with the same version the
+# production image ships (backend/Dockerfile builds with rust:1.94.0).
+# Keep this file and the Dockerfile FROM line in sync.
+[toolchain]
+channel = "1.94.0"
