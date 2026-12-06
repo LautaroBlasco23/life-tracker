@@ -24,6 +24,7 @@ const PAGES = [
   ['getting-started', 'Getting Started'],
   ['architecture', 'Architecture'],
   ['backend', 'Backend'],
+  ['performance-rust', 'Go vs Rust Performance'],
   ['data-schemas', 'Data Schemas'],
   ['frontend', 'Frontend'],
   ['mobile', 'Mobile'],
@@ -281,7 +282,7 @@ const html = `<!doctype html>
   var GROUPS = [
     ['Start', ['getting-started', 'architecture']],
     ['Apps', ['frontend', 'mobile']],
-    ['Backend', ['backend', 'data-schemas']],
+    ['Backend', ['backend', 'performance-rust', 'data-schemas']],
     ['Reference', ['deployment-modes', 'styles', 'tests', 'loadtest', 'ci-cd']],
   ];
   var html = '';

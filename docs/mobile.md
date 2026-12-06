@@ -5,7 +5,7 @@
 > git tag preserves the last RN release for rollback.
 
 The Android app lives in [`apps/mobile/`](../apps/mobile/) — a **Gradle multi-module Kotlin
-project** (AGP 8.10 / Kotlin 2.2 / Compose) that talks to the Go backend through a generated
+project** (AGP 8.10 / Kotlin 2.2 / Compose) that talks to the Rust backend through a generated
 Retrofit layer.
 
 ## Layout
@@ -34,8 +34,8 @@ apps/mobile/
 ```
 
 Shared business logic STAYS TypeScript in [`packages/shared/`](../packages/shared/) for the
-web app only; the mobile Kotlin copies exist inside this project (the Go DTOs under
-`backend/internal/domain/*/dto/` are the real contract).
+web app only; the mobile Kotlin copies exist inside this project (the backend DTOs under
+`backend/src/domains/*/dto.rs` are the real contract).
 
 
 ```bash

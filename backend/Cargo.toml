@@ -1,0 +1,72 @@
+[package]
+name = "life-tracker-backend"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Rust rewrite of the Life Tracker API (Axum + SQLx + MongoDB)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "life_tracker_backend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "life-tracker-api"
+path = "src/main.rs"
+
+[[bin]]
+name = "life-tracker-migrate"
+path = "src/bin/migrate.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros", "tokio", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "postgres",
+    "chrono",
+    "uuid",
+    "json",
+] }
+mongodb = { version = "3", features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+prometheus = "0.14"
+utoipa = { version = "6", features = ["axum_extras", "chrono"] }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
+aws-config = { version = "1", features = ["behavior-version-latest", "rt-tokio"] }
+aws-credential-types = "1"
+aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-secretsmanager = { version = "1", features = ["behavior-version-latest"] }
+lambda_http = "1"
+tower-http = { version = "0.7", features = ["limit"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+dotenvy = "0.15"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+rand = "0.9"
+futures = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+url = "2"
+regex = "1"
+bcrypt = "0.19"
+rust_xlsxwriter = { version = "0.104", features = ["chrono"] }
+calamine = { version = "0.38", features = ["dates"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

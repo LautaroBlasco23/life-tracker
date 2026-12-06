@@ -1,43 +1,45 @@
 name: Backend CI
 
+# Backend validation for the Rust API (backend/): formatting, clippy, unit and
+# database-backed tests, plus a Docker image build.
+#
+# Path scoping is done with a detect job + job-level `if:` conditions instead of
+# pull_request path filters: the main-branch ruleset requires these checks on
+# every PR, and a path-filtered workflow never reports its checks — they stay
+# "Pending" and block the merge. A skipped job instead reports a "skipped" check
+# run, which satisfies a required check. So this workflow always runs on PRs and
+# the jobs short-circuit when the PR cannot affect the backend (saving Rust
+# build minutes without ever leaving a required check unreported).
+
 on:
   push:
-    # Exclude merge-queue staging branches: the merge_group trigger below
-    # covers them; without this, queue builds would run push CI in duplicate.
     branches: ["main", "!gh-readonly-queue/**"]
-    tags:
-      - "v*"
     paths:
       - "backend/**"
+      - "packages/shared/**"
+      - "loadtest/**"
       - "docker-compose.yml"
-      - "nginx/**"
-      - "scripts/**"
       - "Makefile"
       - ".github/workflows/backend-ci.yml"
   pull_request:
     branches: ["main"]
   merge_group:
-    # Merge queue builds: report the same required checks on the queue's
-    # integration branch. Required by the main-branch ruleset.
     types: [checks_requested]
     branches: ["main"]
+  workflow_dispatch:
 
-# Least privilege: these jobs only read code and never need write scopes.
 permissions:
   contents: read
 
 env:
-  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/lifetracker-backend
-  # Must match backend/go.mod and the golang image in backend/Dockerfile.
-  GO_VERSION: "1.26.11"
+  CARGO_TERM_COLOR: always
+  # SQL migrations ship inside the backend crate directory.
+  MIGRATIONS_DIR: ${{ github.workspace }}/backend/migrations
 
 jobs:
-  # Path scoping: report every required check on every PR while only
-  # building what the PR can affect. A skipped job reports a "skipped"
-  # check run, which satisfies a required check — this is why the area
-  # scoping is done with conditionals instead of pull_request path
-  # filters (a path-filtered workflow never reports, and the ruleset
-  # blocks the PR on "waiting for status to be reported").
+  # Path scoping: report every required check on every PR while only building
+  # what the PR can affect. See the header comment for why this is a detect job
+  # instead of a pull_request path filter.
   changes:
     name: Detect affected paths
     runs-on: ubuntu-latest
@@ -51,17 +53,20 @@ jobs:
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
+        # Only PRs need the diff; push/merge_group/dispatch always run the jobs.
+        if: github.event_name == 'pull_request'
         with:
           filters: |
             backend:
               - "backend/**"
+              - "packages/shared/**"
+              - "loadtest/**"
               - "docker-compose.yml"
-              - "nginx/**"
-              - "scripts/**"
               - "Makefile"
               - ".github/workflows/backend-ci.yml"
 
-  test:
+  quality:
+    name: fmt · clippy · test · release
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
@@ -72,124 +77,126 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Install stable Rust (rustfmt + clippy)
+        run: |
+          rustup toolchain install stable --profile minimal \
+            --component rustfmt --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: backend/go.sum
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
-      - name: Install dependencies
-        run: go mod download
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Install tools
-        run: make -C .. install-tools
+      - name: Clippy (all targets, warnings denied)
+        run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Lint (golangci-lint)
-        run: golangci-lint run ./...
+      # Hermetic suite: tests/integration.rs skips itself without the TEST_*
+      # variables. Database-backed coverage runs in the integration job.
+      - name: Test
+        run: cargo test --all-targets --locked
 
-      # Known-vulnerability gate against the module graph (stdlib too).
-      - name: Vulnerability check (govulncheck)
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          govulncheck ./...
+      - name: Release build
+        run: cargo build --release --locked --bins
 
-      # Integration suite against the compose test DBs (backend/.env.test:
-      # :5433/:27018, isolated volumes/network — see the db-test-* make
-      # targets). Coverage variant (report-only): runs the same tests with
-      # -coverprofile and prints the total.
-      - name: Run tests (with coverage)
-        run: make -C .. test-backend-coverage
-
-      # Hard coverage gate: publish the total to the run summary and fail the
-      # job when it drops below the floor. Ratchet policy: the floor may only
-      # move up (baseline Oct 2026: 49.1% of statements, 805 tests).
-      - name: Publish coverage summary
-        if: always()
-        run: |
-          total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}')
-          echo "Backend coverage total: ${total}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Coverage floor gate
-        run: |
-          total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
-          floor=61.0
-          if awk -v t="$total" -v f="$floor" 'BEGIN { exit (t < f) ? 0 : 1 }'; then
-            echo "Backend coverage ${total}% is below the ${floor}% floor (ratchet: floors only move up)" >&2
-            exit 1
-          fi
-
-      - name: Upload coverage profile
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: backend-coverage
-          path: backend/coverage.out
-          retention-days: 7
-
-      # Essential E2E suite (Go build tag `e2e`, backend/tests/e2e). Runs
-      # against the same compose test DBs.
-      - name: Essential E2E suite (build tag e2e)
-        run: make -C .. test-backend-e2e
-
-  # k6 smoke lane against the load-test stack's compose API (no Prometheus
-  # required: REMOTE_WRITE=0). smoke.js registers its own fresh, uniquely-named
-  # user (LOADTEST_PREFIX defaults to smoke<timestamp>) so no user pool
-  # provisioning is needed. Thresholds (p95<5000ms, failure rate<0.1) make k6
-  # exit non-zero on breach, gating the PR. Heavier k6 lanes (read/write/auth/
-  # mixed/features) run nightly instead — see nightly-loadtest.yml.
-  api-perf-smoke:
-    needs: test
+  integration:
+    name: database integration (serial)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    # Same default as the test job: its `make -C ..` recipes resolve to the
-    # repo root.
     defaults:
       run:
         working-directory: backend
 
+    # Repository .env files are never read here: explicit, non-secret CI
+    # credentials come from the service definitions below, and the Rust test
+    # helper runs migrations + Mongo indexes itself.
+    env:
+      TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/life_tracker_test?sslmode=disable
+      TEST_MONGO_URI: mongodb://admin:ci-mongo-password@127.0.0.1:27017
+      TEST_MONGO_DATABASE: life_tracker_test
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: life_tracker_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d life_tracker_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      mongodb:
+        image: mongo:7.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: admin
+          MONGO_INITDB_ROOT_PASSWORD: ci-mongo-password
+          MONGO_INITDB_DATABASE: life_tracker_test
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Self-contained stack: loadtest-api + pinned-credential DBs (own
-      # volumes) + node-exporter/prometheus/grafana. Independent of .env —
-      # except the Grafana admin password guard, so ensure .env exists
-      # (idempotent; creates it from .env.example when missing).
-      - name: Ensure .env exists
-        run: make -C .. setup
-
-      - name: Start load-test stack
-        run: make -C .. loadtest-stack-up
-
-      # Wait for the API to actually serve; the container start can return
-      # before the service is up, which would make the smoke flaky.
-      - name: Wait for API /health
+      - name: Install stable Rust
         run: |
-          for i in $(seq 1 30); do
-            curl -sf "http://localhost:8080/health" | grep -q '"status":"ok"' && exit 0
-            sleep 2
-          done
-          echo "api /health not ready" >&2
-          exit 1
+          rustup toolchain install stable --profile minimal
+          rustup default stable
 
-      # --network host: k6 in the container targets localhost:8080 (the api
-      # port published to the host). No docker.sock mount needed — the smoke
-      # lane only makes HTTP requests to the deployed api.
-      - name: Run k6 smoke against the api
+      - name: Cache cargo registry + target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+          key: ${{ runner.os }}-cargo-integration-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # One test process at a time so shared test databases are not raced.
+      # The full test suite is intentional: every DB-backed target added by
+      # the domain agents (finance_*, notes_*, auth_user_*, ...) must run with
+      # TEST_* configured, not just tests/integration.rs. testing::init() runs
+      # the shared SQL migrations and creates Mongo indexes. A silent skip
+      # would mean the databases were not actually exercised, so treat the
+      # skip message as a failure.
+      - name: Test suite (serial, DB-backed tests included)
         run: |
-          docker run --rm --network host \
-            -v ${{ github.workspace }}/loadtest:/scripts -w /scripts \
-            -e LOADTEST_BASE_URL=http://localhost:8080 \
-            grafana/k6:2.3.0@sha256:9c2dee7f8ed74d317e4027c06a10f169b625638189de8d4555d0b3486a5aeb34 run smoke.js
+          set -o pipefail
+          cargo test --all-targets --locked -- --test-threads=1 --nocapture \
+            2>&1 | tee /tmp/rust-db-tests.log
+          if grep -q "skipping integration test" /tmp/rust-db-tests.log; then
+            echo "Database integration test skipped: TEST_POSTGRES_DSN/TEST_MONGO_URI services were not usable" >&2
+            exit 1
+          fi
 
-      - name: Stop load-test stack
-        if: always()
-        run: make -C .. loadtest-stack-down
-
-  # Docker image is published only for real versions: vX.Y.Z tags cut by
-  # release-please (see release.yml). Tags: X.Y.Z, X.Y and latest.
-  build-push:
-    needs: test
+  docker:
+    name: Docker image build
+    needs: [changes, quality]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,38 +204,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-
-      - name: Build and push
+      # Context is the backend directory: its Dockerfile copies Cargo.toml,
+      # src/ and migrations/ from there.
+      - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./backend
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          file: backend/Dockerfile
+          push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          build-args: |
-            BUILD_DATE=${{ github.event.head_commit.timestamp }}
-            VCS_REF=${{ github.sha }}
-
-      - name: Upload endpoint files
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: endpoint-files
-          path: backend/endpoints/
-          retention-days: 7

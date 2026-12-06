@@ -8,7 +8,7 @@ rhythms. k6 runs inside Docker — no local install needed.
 
 | Lane | Target | Default base URL | What it exercises |
 |---|---|---|---|
-| A — backend direct | compose `api` container | `http://localhost:8080` | Go app + Postgres + Mongo, no proxy noise |
+| A — backend direct | compose `api` container | `http://localhost:8080` | Rust API + Postgres + Mongo, no proxy noise |
 | B — full stack | nginx frontend proxy | `http://localhost:3000` | nginx static serving + `/api` proxy + backend (run `make loadtest-fe-up`) |
 | C — static assets | nginx static export | `http://localhost:3000` | pure frontend serving capacity (`static.js`) |
 
@@ -117,7 +117,7 @@ Mechanics:
 - Prometheus must run with `--web.enable-remote-write-receiver` and
   `--enable-feature=native-histograms` — already set in `../docker-compose.yml`.
 - App metrics (`lifetracker_http_*`, `lifetracker_db_connections_active`, ...)
-  are scraped every 5s (`../backend/monitoring/prometheus.yml`).
+  are scraped every 5s (`../docker/monitoring/prometheus.yml`).
 
 ## Reports & monitoring
 

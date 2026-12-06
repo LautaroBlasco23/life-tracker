@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/f26960d8-7539-4ff3-ba43-c3cc7da115de
 
 ```bash
 make setup   # copies .env.example → .env
-make dev     # API :8080 (air hot-reload) + web :3000 + postgres + mongodb
+make dev     # Rust API :8080 + web :3000 + postgres + mongodb
 make stop    # stop the stack (required before switching run modes)
 ```
 
@@ -24,9 +24,9 @@ Run `make` (or `make help`) for the main commands and see [`docs/getting-started
 
 | Directory | Project | Stack | Purpose |
 |---|---|---|---|
-| [`backend/`](./docs/backend.md) | Life Tracker API | Go, Gin, GORM, PostgreSQL, MongoDB, JWT | REST API with domain modules: auth, user, activity (habits), finance, note, time, routine, social |
+| [`backend/`](./docs/backend.md) | Life Tracker API | Rust, Axum, SQLx, PostgreSQL, MongoDB, JWT | REST API with domain modules: auth, user, activity (habits), finance, note, time, routine, social, and more (13 domains, 95 routes). Runs in every run mode and production |
 | [`frontend/`](./docs/frontend.md) | Life Tracker Web App | Next.js, TypeScript, shadcn/ui | Web application for tracking activities, finances, time, notes, and profile |
-| [`apps/mobile/`](./docs/mobile.md) | Life Tracker Mobile App | Kotlin (Jetpack Compose) | Native Android app talking to the Go backend API |
+| [`apps/mobile/`](./docs/mobile.md) | Life Tracker Mobile App | Kotlin (Jetpack Compose) | Native Android app talking to the backend API |
 | [`packages/shared/`](./packages/shared/) | Shared packages | TypeScript | Code shared by web + mobile: services, types, lib, i18n |
 | [`docker-compose.yml`](./docs/deployment-modes.md) · [`nginx/`](./nginx/) · [`scripts/`](./scripts/) | Deployment | docker compose, nginx | Single compose file for the whole stack (api + databases + web); profiles for observability and load testing |
 | [`loadtest/`](./docs/loadtest.md) | Load testing | k6 (Docker), Prometheus remote write, Grafana | Stress tests: hundreds of req/s, multi-user scenarios, live dashboards |
@@ -35,7 +35,7 @@ Run `make` (or `make help`) for the main commands and see [`docs/getting-started
 
 - Each sub-project is fully self-contained (own dependencies, tests, Dockerfile).
 - **Path-filtered CI**: workflows trigger only when files under their directory change (e.g., `backend/**`).
-- The backend and frontend workflows push Docker images to Docker Hub using repository secrets (see [`docs/ci-cd.md`](./docs/ci-cd.md)).
+- The frontend workflow pushes its Docker image to Docker Hub using repository secrets (see [`docs/ci-cd.md`](./docs/ci-cd.md)).
 - **All docker compose definitions live in the root `docker-compose.yml`** (observability and load-test stacks are compose *profiles*); the two nginx configs are in `nginx/` and the deploy/migrate scripts in `scripts/`. **Every make command lives in the root `Makefile`** — run `make` (or `make help`) from the repo root for the main commands (run modes, stop, tests), and `make components` for the full backend/frontend/databases/docker list.
 
 ---
@@ -63,4 +63,4 @@ All documentation lives in [`docs/`](./docs/). This root README covers only the 
 
 ## License
 
-Per-project licensing applies (the backend is MIT-licensed; see `backend/LICENSE`).
+Per-project licensing applies (the backend crate is MIT-licensed; see `backend/Cargo.toml`).
