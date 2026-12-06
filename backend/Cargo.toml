@@ -67,7 +67,7 @@ hex = "0.4"
 url = "2"
 regex = "1"
 bcrypt = "0.19"
-rust_xlsxwriter = { version = "0.104", features = ["chrono"] }
+rust_xlsxwriter = { version = "0.105", features = ["chrono"] }
 calamine = { version = "0.39", features = ["dates"] }
 
 [dev-dependencies]
