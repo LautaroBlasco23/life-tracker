@@ -30,12 +30,12 @@ updates:
           - "minor"
           - "patch"
 
-  - package-ecosystem: "gomod"
+  - package-ecosystem: "cargo"
     directory: "/backend"
     schedule:
       interval: "weekly"
     groups:
-      go-minor-patch:
+      cargo-minor-patch:
         update-types:
           - "minor"
           - "patch"

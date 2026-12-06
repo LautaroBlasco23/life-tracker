@@ -3,7 +3,8 @@ name: Backend CI
 # Backend validation for the Rust API (backend/): formatting, clippy, unit and
 # database-backed tests, plus a Docker image build.
 #
-# Path-filtered on purpose: unrelated PRs do not spend Rust build minutes.
+# Push builds are path-filtered; PR builds always run so required checks
+# always report, with the `changes` job scoping which jobs do real work.
 
 on:
   push:
