@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lifetracker.core.i18n.I18n
@@ -66,6 +67,8 @@ fun LbTextField(
     keyboardType: KeyboardType = KeyboardType.Unspecified,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     secure: Boolean = false,
+    /** Inner input box height; enlarge it for multi-line fields. */
+    boxHeight: Dp = 44.dp,
 ) {
     val colors = LocalAppColors.current
     val borderColor = if (isError) colors.danger else colors.border
@@ -84,7 +87,7 @@ fun LbTextField(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(boxHeight)
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, borderColor, RoundedCornerShape(8.dp))
                     .background(androidx.compose.ui.graphics.Color.Transparent)

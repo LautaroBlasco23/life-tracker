@@ -8,6 +8,7 @@ import com.lifetracker.core.network.model.NoteGroupPositionItem
 import com.lifetracker.core.network.model.NoteGroupResponse
 import com.lifetracker.core.network.model.NotePositionItem
 import com.lifetracker.core.network.model.NoteResponse
+import com.lifetracker.core.network.model.StickyNoteResponse
 import com.lifetracker.domain.notes.NoteDraftStore
 import com.lifetracker.domain.notes.NotesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -32,6 +33,10 @@ data class NotesUiState(
     val query: String = "",
     /** Note ids with a persisted draft (the card "•" indicator). */
     val draftIds: Set<Int> = emptySet(),
+    // ---- sticky notes tab (lazy: fetched on first visit) ----
+    val stickyNotes: List<StickyNoteResponse> = emptyList(),
+    val isStickyLoading: Boolean = true,
+    val stickyLoaded: Boolean = false,
 ) {
     val isSearching: Boolean get() = query.isNotBlank()
 }
@@ -41,6 +46,7 @@ sealed interface NotesEvent {
     data class NotesLoadFailed(val error: String?) : NotesEvent
     data class GroupsLoadFailed(val error: String?) : NotesEvent
     data class ReorderFailed(val error: String) : NotesEvent
+    data class StickyNotesLoadFailed(val error: String?) : NotesEvent
 }
 
 /**
@@ -211,6 +217,60 @@ class NotesViewModel @Inject constructor(
                 discardDraft(note.id)
                 _uiState.update { state ->
                     state.copy(notes = state.notes.filterNot { it.id == note.id })
+                }
+                null
+            },
+            onFailure = { it.message ?: "An error occurred" },
+        )
+
+    /// ---- sticky notes CRUD ----
+
+    /** Lazy tab load: only fetches once unless a failure left it unloaded. */
+    fun loadStickyNotes() {
+        if (_uiState.value.stickyLoaded) return
+        _uiState.update { it.copy(isStickyLoading = true) }
+        viewModelScope.launch {
+            try {
+                val data = repo.getStickyNotes()
+                _uiState.update { it.copy(stickyNotes = data, stickyLoaded = true, isStickyLoading = false) }
+            } catch (error: Exception) {
+                _uiState.update { it.copy(isStickyLoading = false) }
+                _events.tryEmit(NotesEvent.StickyNotesLoadFailed(error.message))
+            }
+        }
+    }
+
+    /** `null` = success; otherwise the error text (same contract as `saveNote`). */
+    suspend fun saveStickyNote(id: Int?, title: String, description: String): String? =
+        runCatching {
+            if (id != null) {
+                repo.updateStickyNote(id, title, description)
+            } else {
+                repo.createStickyNote(title, description)
+            }
+        }.fold(
+            onSuccess = { saved ->
+                _uiState.update { state ->
+                    val exists = state.stickyNotes.any { it.id == saved.id }
+                    state.copy(
+                        stickyNotes = if (exists) {
+                            state.stickyNotes.map { if (it.id == saved.id) saved else it }
+                        } else {
+                            listOf(saved) + state.stickyNotes
+                        },
+                    )
+                }
+                null
+            },
+            onFailure = { it.message ?: "An error occurred" },
+        )
+
+    /** Deletes after the call succeeds (same as `deleteNote`). */
+    suspend fun deleteStickyNote(note: StickyNoteResponse): String? =
+        runCatching { repo.deleteStickyNote(note.id) }.fold(
+            onSuccess = {
+                _uiState.update { state ->
+                    state.copy(stickyNotes = state.stickyNotes.filterNot { it.id == note.id })
                 }
                 null
             },
