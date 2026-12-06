@@ -5,19 +5,22 @@ GitHub Actions workflows live in `.github/workflows/` at the **repository root**
 ## `backend-ci.yml`
 
 Rust API validation for `backend/` (Axum + SQLx + MongoDB, 13 domains, 95
-`/api` operations). Scoped to `backend/**`, `packages/shared/**`, `loadtest/**`,
-the compose file, `Makefile` and the workflow itself via a `changes` detect job
-that gates the heavy jobs, so unrelated PRs do not spend Rust build minutes.
-The workflow itself **always runs on PRs**: a path-filtered workflow never
-reports its checks, which stay "Pending" and block the merge (see the Merge
-ruleset), whereas a job skipped by `if:` reports a "skipped" check run that
-satisfies a required check.
+`/api` operations). Push builds are path-filtered (on `backend/**`,
+`packages/shared/**`, `loadtest/**`, the compose file, `Makefile` and the
+workflow itself) so unrelated pushes do not spend Rust build minutes. PR
+builds always run — required checks must always report — with the `changes`
+job (`dorny/paths-filter`, output `backend`) gating `quality`, `integration`
+and `api-perf-smoke` via `if:`; skipped jobs report "skipped", which satisfies
+a required check. All workflows cancel superseded PR runs via `concurrency`
+and carry per-job `timeout-minutes`.
 
-- **`quality` job**: rustup stable with rustfmt + clippy, cached cargo
-  registry/target, then `cargo fmt --check`, `cargo clippy --all-targets
-  --locked -- -D warnings`, `cargo test --all-targets --locked` (hermetic —
-  the DB integration tests skip themselves without the `TEST_*` variables) and
-  `cargo build --release --locked --bins`.
+- **`quality` job**: toolchain pinned through `backend/rust-toolchain.toml`
+  (1.94.0, kept in sync with the `backend/Dockerfile` image) with rustfmt +
+  clippy, cached cargo registry/target, then `cargo fmt --check`, `cargo
+  clippy --all-targets --locked -- -D warnings`, **cargo audit** (cargo-audit
+  pinned 0.23.0 — the known-vulnerability gate over `Cargo.lock`), `cargo test
+  --all-targets --locked` (hermetic — the DB integration tests skip themselves
+  without the `TEST_*` variables) and `cargo build --release --locked --bins`.
 - **`integration` job**: real Postgres 16 + Mongo 7 service containers with
   explicit non-secret CI credentials. It exports `TEST_POSTGRES_DSN`,
   `TEST_MONGO_URI` and `TEST_MONGO_DATABASE` (never repository `.env` files),
@@ -29,6 +32,17 @@ satisfies a required check.
 - **`docker` job**: after `quality`, builds `backend/Dockerfile` with
   `./backend` as context, using pinned Buildx and GHA layer cache. It does not
   push (the backend image is not published by this workflow).
+- **`api-perf-smoke` job**: gated by `changes` like `quality`/`integration`;
+  runs the k6 smoke lane on a self-contained loadtest compose profile
+  (`make setup` → `make loadtest-stack-up` → health-wait on
+  `http://localhost:8080/health` → pinned `grafana/k6:2.3.0` running
+  `smoke.js` → `make loadtest-stack-down` always). `smoke.js` carries k6
+  thresholds, so a breach gates the PR; the heavy k6 lanes stay in
+  `nightly-loadtest.yml`.
+
+> **Coverage gate:** intentionally omitted for the Rust suite for now — there
+> is no coverage tooling yet. Once the suite matures, add a ratcheted floor
+> like the web/mobile gates.
 
 ## `frontend-ci.yml`
 
@@ -53,7 +67,7 @@ satisfies a required check.
 
 ## Repo automation
 
-- **`.github/dependabot.yml`** — weekly updates for npm (root workspaces), cargo (backend), docker and GitHub Actions, with grouped minor/patch bumps.
+- **`.github/dependabot.yml`** — weekly updates for npm (root workspaces and frontend), cargo (`/backend`, grouped minor/patch as `cargo-minor-patch`; no gomod), docker (backend + frontend) and GitHub Actions, with grouped minor/patch bumps.
 - **`.github/CODEOWNERS`** — per-path code owners for review requests.
 
 ## `pr-title.yml`
@@ -62,14 +76,16 @@ satisfies a required check.
 
 ## Merge ruleset (`main`)
 
-Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. Frontend, mobile and backend CI have **no paths filters on `pull_request`**; path scoping is done inside each workflow with conditionals/skipped jobs, so every required check reports on every PR (a skipped check satisfies the requirement, a never-triggered one would not):
+Repository ruleset on `main`: PRs required (any merge method), branch deletion and force-push blocked, and the following required status checks. All CI workflows run on every `pull_request` (no paths filters on the trigger); backend/frontend/mobile scoping is done by in-workflow `changes` gating, so the required checks always report (skipped jobs report "skipped", which satisfies the check):
 
 | Required check | Workflow |
 |---|---|
-| `fmt · clippy · test · release`, `database integration (serial)`, `Docker image build` | backend-ci.yml |
+| `fmt · clippy · test · release`, `database integration (serial)`, `Docker image build`, `API performance smoke (k6)` | backend-ci.yml |
 | `lint`, `build-export`, `e2e`, `shared-tests` | frontend-ci.yml |
 | `kotlin-build` | mobile-ci.yml |
 | `Conventional title` | pr-title.yml |
+
+Add `API performance smoke (k6)` to the repository ruleset's required checks in **Settings → Rulesets** — workflow files cannot change repo settings. For non-backend PRs the job is skipped, and that skipped report satisfies the required check.
 
 `Secret scan (gitleaks)` is not required, and `release-please--branches--main` PRs run the exact same required checks (release-please PRs are exempted from nothing).
 

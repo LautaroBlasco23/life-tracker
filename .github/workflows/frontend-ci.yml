@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# Cancels superseded PR runs; never cancels main/merge-queue builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DOCKER_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/lifetracker-frontend
   REGISTRY: docker.io
@@ -37,6 +42,7 @@ jobs:
   changes:
     name: Detect affected paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -67,6 +73,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -83,10 +90,6 @@ jobs:
       - name: Check formatting (prettier)
         working-directory: frontend
         run: npx prettier --check .
-
-      - name: Unit tests (vitest)
-        working-directory: frontend
-        run: npm test
 
       # Hard coverage gate: vitest enforces the per-glob thresholds defined in
       # vitest.config.ts and exits non-zero when any floor drops. Ratchet
@@ -127,6 +130,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,6 +154,7 @@ jobs:
   # release-please (see release.yml). Regular main pushes run build-export only.
   build-and-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: startsWith(github.ref, 'refs/tags/v')
 
     steps:
@@ -194,6 +199,7 @@ jobs:
   # checked-out ref is the tag, so :latest is the just-pushed release image.
   smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: build-and-push
     if: startsWith(github.ref, 'refs/tags/v')
 
@@ -232,6 +238,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -337,7 +344,6 @@ jobs:
         env:
           PLAYWRIGHT_BASE_URL: http://127.0.0.1:3000
         run: |
-          sudo apt-get install -y -q tcpdump > /dev/null
           (
             for i in $(seq 1 360); do
               ss -tln | grep -qE ':(3000)\b' || echo "$(date -u +%T) :3000 MISSING"
@@ -345,20 +351,13 @@ jobs:
             done
           ) > /tmp/port3000-sample.log 2>&1 &
           SAMPLER_PID=$!
-          sudo tcpdump -i any -n "tcp port 3000" -c 8000 -w /tmp/p3000.pcap &
-          TCPDUMP_PID=$!
           npm run test:e2e
           TEST_RC=$?
           kill "$SAMPLER_PID" 2>/dev/null || true
-          sudo kill "$TCPDUMP_PID" 2>/dev/null || true
           if [ -s /tmp/port3000-sample.log ]; then
             echo "=== :3000 listener gaps during e2e ===" >&2
             cat /tmp/port3000-sample.log >&2
           fi
-          echo "=== packet capture (:3000, first 200 + last 100 packets) ===" >&2
-          sudo tcpdump -r /tmp/p3000.pcap -n 2>/dev/null > /tmp/p3000.txt || true
-          head -200 /tmp/p3000.txt >&2
-          tail -100 /tmp/p3000.txt >&2
           exit "$TEST_RC"
 
 

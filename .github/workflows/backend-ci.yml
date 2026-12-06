@@ -3,13 +3,8 @@ name: Backend CI
 # Backend validation for the Rust API (backend/): formatting, clippy, unit and
 # database-backed tests, plus a Docker image build.
 #
-# Path scoping is done with a detect job + job-level `if:` conditions instead of
-# pull_request path filters: the main-branch ruleset requires these checks on
-# every PR, and a path-filtered workflow never reports its checks — they stay
-# "Pending" and block the merge. A skipped job instead reports a "skipped" check
-# run, which satisfies a required check. So this workflow always runs on PRs and
-# the jobs short-circuit when the PR cannot affect the backend (saving Rust
-# build minutes without ever leaving a required check unreported).
+# Push builds are path-filtered; PR builds always run so required checks
+# always report, with the `changes` job scoping which jobs do real work.
 
 on:
   push:
@@ -22,6 +17,10 @@ on:
       - "Makefile"
       - ".github/workflows/backend-ci.yml"
   pull_request:
+    # No paths filter: every PR must report this workflow's required checks
+    # (the merge ruleset blocks on unreported contexts — a path-filtered
+    # workflow would leave them "waiting for status to be reported").
+    # Path scoping is done by the `changes` job below instead.
     branches: ["main"]
   merge_group:
     types: [checks_requested]
@@ -31,18 +30,26 @@ on:
 permissions:
   contents: read
 
+# Cancels superseded PR runs; never cancels main/merge-queue builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # SQL migrations ship inside the backend crate directory.
   MIGRATIONS_DIR: ${{ github.workspace }}/backend/migrations
 
 jobs:
-  # Path scoping: report every required check on every PR while only building
-  # what the PR can affect. See the header comment for why this is a detect job
-  # instead of a pull_request path filter.
+  # Path scoping: a path-filtered workflow never reports its required checks on
+  # unrelated PRs, leaving them "waiting for status to be reported" forever.
+  # Instead the workflow always runs and this job gates the real jobs with
+  # needs + if; a skipped job reports "skipped", which satisfies a required
+  # check.
   changes:
     name: Detect affected paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -70,6 +77,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
@@ -77,11 +85,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install stable Rust (rustfmt + clippy)
+      # rustfmt/clippy come from rust-toolchain.toml's `components` list;
+      # --component flags are silently ignored when no toolchain argument is
+      # given (the file governs), so they must live in the file instead.
+      - name: Install Rust (pinned via rust-toolchain.toml; rustfmt + clippy)
         run: |
-          rustup toolchain install stable --profile minimal \
-            --component rustfmt --component clippy
-          rustup default stable
+          rustup toolchain install --profile minimal
           rustc --version
           cargo --version
 
@@ -102,6 +111,13 @@ jobs:
       - name: Clippy (all targets, warnings denied)
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Known-vulnerability gate against the Cargo.lock dependency graph (the
+      # Go era had govulncheck; this is the Rust equivalent).
+      - name: Cargo audit (known vulnerabilities)
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit
+
       # Hermetic suite: tests/integration.rs skips itself without the TEST_*
       # variables. Database-backed coverage runs in the integration job.
       - name: Test
@@ -115,6 +131,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: backend
@@ -159,10 +176,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install stable Rust
+      - name: Install Rust (pinned via rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install --profile minimal
+          rustc --version
+          cargo --version
 
       - name: Cache cargo registry + target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -197,6 +215,7 @@ jobs:
     needs: [changes, quality]
     if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,3 +233,49 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # PR smoke lane only; heavy k6 lanes run nightly (nightly-loadtest.yml). The
+  # loadtest compose profile is self-contained (pinned credentials, own
+  # volumes, api published on host :8080), so this boots and tears down the
+  # stack without touching the dev lane. smoke.js carries k6 thresholds, so a
+  # breach makes k6 exit non-zero and gates the PR.
+  api-perf-smoke:
+    name: API performance smoke (k6)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Idempotent: creates .env from .env.example when missing (needed for
+      # the grafana password guard on the compose stack).
+      - name: Ensure .env exists
+        run: make setup
+
+      - name: Start load-test stack
+        run: make loadtest-stack-up
+
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health | grep -q '"status":"ok"'; then
+              echo "api is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "api did not become healthy on http://localhost:8080/health" >&2
+          exit 1
+
+      - name: Run k6 smoke
+        run: |
+          docker run --rm --network host \
+            -v ${{ github.workspace }}/loadtest:/scripts -w /scripts \
+            -e LOADTEST_BASE_URL=http://localhost:8080 \
+            grafana/k6:2.3.0@sha256:9c2dee7f8ed74d317e4027c06a10f169b625638189de8d4555d0b3486a5aeb34 run smoke.js
+
+      - name: Stop load-test stack
+        if: always()
+        run: make loadtest-stack-down
