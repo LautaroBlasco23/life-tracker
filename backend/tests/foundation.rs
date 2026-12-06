@@ -366,10 +366,16 @@ async fn security_headers_are_present() {
     );
 }
 
+// Named fn with an explicit return type: an async block cannot carry one, and
+// on rustc 1.94 the never-type fallback does not satisfy axum's Handler bound.
+async fn boom() -> &'static str {
+    panic!("boom")
+}
+
 #[tokio::test]
 async fn recovery_returns_json_500() {
     let app = Router::new()
-        .route("/boom", get(|| async { panic!("boom") }))
+        .route("/boom", get(boom))
         .layer(from_fn(recovery_middleware));
 
     let response = app

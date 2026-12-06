@@ -85,10 +85,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # rustfmt/clippy come from rust-toolchain.toml's `components` list;
+      # --component flags are silently ignored when no toolchain argument is
+      # given (the file governs), so they must live in the file instead.
       - name: Install Rust (pinned via rust-toolchain.toml; rustfmt + clippy)
         run: |
-          rustup toolchain install --profile minimal \
-            --component rustfmt --component clippy
+          rustup toolchain install --profile minimal
           rustc --version
           cargo --version
 

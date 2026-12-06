@@ -3,3 +3,7 @@
 # Keep this file and the Dockerfile FROM line in sync.
 [toolchain]
 channel = "1.94.0"
+# Components the CI quality job (and local dev) need; rustup installs
+# these automatically when the toolchain file governs — the CLI
+# --component flags are ignored when no toolchain argument is given.
+components = ["rustfmt", "clippy"]
