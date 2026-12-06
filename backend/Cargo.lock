@@ -2219,7 +2219,7 @@ dependencies = [
  "lambda_http",
  "mongodb",
  "prometheus",
- "rand 0.9.5",
+ "rand 0.10.4",
  "regex",
  "rust_xlsxwriter",
  "serde",
