@@ -60,6 +60,8 @@ jobs:
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
+        # Only PRs need the diff; push/merge_group/dispatch always run the jobs.
+        if: github.event_name == 'pull_request'
         with:
           filters: |
             backend:
@@ -208,7 +210,8 @@ jobs:
 
   docker:
     name: Docker image build
-    needs: quality
+    needs: [changes, quality]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

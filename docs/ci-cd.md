@@ -80,7 +80,7 @@ Repository ruleset on `main`: PRs required (any merge method), branch deletion a
 
 | Required check | Workflow |
 |---|---|
-| `fmt · clippy · test · release`, `database integration (serial)`, `API performance smoke (k6)` | backend-ci.yml |
+| `fmt · clippy · test · release`, `database integration (serial)`, `Docker image build`, `API performance smoke (k6)` | backend-ci.yml |
 | `lint`, `build-export`, `e2e`, `shared-tests` | frontend-ci.yml |
 | `kotlin-build` | mobile-ci.yml |
 | `Conventional title` | pr-title.yml |

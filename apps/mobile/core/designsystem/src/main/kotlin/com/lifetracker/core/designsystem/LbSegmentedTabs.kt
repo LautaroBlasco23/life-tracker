@@ -41,9 +41,9 @@ fun LbSegmentedTabs(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(AppDimens.RadiusMd))
             .background(colors.surface)
-            .padding(4.dp),
+            .padding(6.dp),
     ) {
         items.forEachIndexed { index, item ->
             val selected = index == selectedIndex
@@ -54,10 +54,10 @@ fun LbSegmentedTabs(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(AppDimens.RadiusSm))
                     .background(container)
                     .clickable { onSelect(index) }
-                    .height(36.dp),
+                    .height(AppDimens.MinTouchTarget),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -67,6 +67,7 @@ fun LbSegmentedTabs(
                     color = if (selected) colors.foreground else colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
         }
