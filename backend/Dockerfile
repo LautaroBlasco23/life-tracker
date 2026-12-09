@@ -9,7 +9,7 @@
 # Build stage: stable Rust with the native toolchain aws-lc-sys needs.
 # The crate and its locked dependencies (sqlx 0.9) require Rust 1.94.
 # ---------------------------------------------------------------------------
-FROM rust:1.94.0-bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 
 # Debian package versions move; pinning them would make the image brittle.
 # hadolint ignore=DL3008
